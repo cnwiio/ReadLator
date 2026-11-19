@@ -839,6 +839,55 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnChapterContextMenuOpening(object? sender, CancelEventArgs e)
+    {
+        if (sender is not ContextMenu menu || ViewModel == null) return;
+
+        foreach (var mi in menu.Items.OfType<MenuItem>())
+        {
+            switch (mi.Tag as string)
+            {
+                case "Translate":
+                    mi.Header = ViewModel.TranslateButtonText;
+                    mi.IsEnabled = !ViewModel.IsTranslating;
+                    break;
+                case "Retranslate":
+                    mi.Header = ViewModel.RetranslateMenuText;
+                    mi.IsEnabled = !ViewModel.IsTranslating;
+                    break;
+                case "Rename":
+                    mi.IsEnabled = !ViewModel.IsTranslating;
+                    break;
+            }
+        }
+    }
+
+    private async void OnContextTranslateChapterClicked(object? sender, RoutedEventArgs e)
+    {
+        if (ViewModel == null || ViewModel.IsTranslating) return;
+        EnsureSingleContextTarget(sender);
+        await ViewModel.StartTranslationAsync();
+    }
+
+    private async void OnContextRetranslateChapterClicked(object? sender, RoutedEventArgs e)
+    {
+        if (ViewModel == null || ViewModel.IsTranslating) return;
+        EnsureSingleContextTarget(sender);
+        await ViewModel.RetranslateAllAsync();
+    }
+
+    private void EnsureSingleContextTarget(object? sender)
+    {
+        if (ViewModel != null &&
+            ViewModel.SelectedChaptersCount <= 1 &&
+            sender is MenuItem mi &&
+            mi.DataContext is Chapter clickedChapter &&
+            !ReferenceEquals(ViewModel.SelectedChapter, clickedChapter))
+        {
+            ViewModel.SelectedChapter = clickedChapter;
+        }
+    }
+
     private void OnRenameChapterMenuItemClicked(object? sender, RoutedEventArgs e)
     {
         if (sender is MenuItem mi && mi.DataContext is Chapter chapter && ViewModel != null)
@@ -1037,6 +1086,7 @@ public partial class MainWindow : Window
         {
             c.IsSelected = selectedSet.Contains(c);
         }
+        ViewModel.NotifyChapterSelectionChanged();
 
         // โหลดเนื้อหาของตอนล่าสุดที่คลิกเลือกเข้าสู่หน้าต่างแปลด้านขวาทันที
         var newlySelected = e.AddedItems?.OfType<Chapter>().LastOrDefault();

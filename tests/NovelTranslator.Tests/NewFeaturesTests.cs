@@ -327,6 +327,197 @@ public class NewFeaturesTests : IDisposable
         Assert.False(server.IsRunning);
     }
 
+    [Fact]
+    public async Task StartTranslationAsync_MultipleSelectedChapters_TranslatesSequentiallyAndSkipsCompleted()
+    {
+        var story = new Story { Title = "Batch Story" };
+        story.Id = await _repository.InsertStoryAsync(story);
+
+        var ch1 = new Chapter { StoryId = story.Id, Ordinal = 1, Title = "ตอนที่ 1", OriginalText = "Hello world one.", TranslatedText = "คำแปลเดิมตอนหนึ่ง", Status = ChapterStatus.Translated };
+        var ch2 = new Chapter { StoryId = story.Id, Ordinal = 2, Title = "ตอนที่ 2", OriginalText = "Hello world two.", Status = ChapterStatus.NotTranslated };
+        var ch3 = new Chapter { StoryId = story.Id, Ordinal = 3, Title = "ตอนที่ 3", OriginalText = "Hello world three.", Status = ChapterStatus.NotTranslated };
+        var ch4 = new Chapter { StoryId = story.Id, Ordinal = 4, Title = "ตอนที่ 4", OriginalText = "Unselected chapter.", Status = ChapterStatus.NotTranslated };
+        ch1.Id = await _repository.InsertChapterAsync(ch1);
+        ch2.Id = await _repository.InsertChapterAsync(ch2);
+        ch3.Id = await _repository.InsertChapterAsync(ch3);
+        ch4.Id = await _repository.InsertChapterAsync(ch4);
+
+        await _repository.SaveChunksAsync(ch1.Id, new List<string> { "Hello world one." });
+        var c1Chunks = await _repository.GetChunksByChapterAsync(ch1.Id);
+        c1Chunks[0].TranslatedText = "คำแปลเดิมตอนหนึ่ง";
+        c1Chunks[0].IsCompleted = true;
+        await _repository.UpdateChunkAsync(c1Chunks[0]);
+
+        var fakeLlm = new GatedQueueLlmClient(
+            _ => Task.FromResult("คำแปลตอนสอง"),
+            _ => Task.FromResult("คำแปลตอนสาม"));
+
+        var vm = new MainViewModel(new AppSettings { EnableAutoGlossaryScan = false }, _database, deferInitialLoad: true)
+        {
+            LlmClientFactory = _ => fakeLlm
+        };
+        vm.SelectedStory = story;
+        await Task.Delay(150);
+
+        vm.Chapters[0].IsSelected = true;
+        vm.Chapters[1].IsSelected = true;
+        vm.Chapters[2].IsSelected = true;
+        vm.NotifyChapterSelectionChanged();
+
+        Assert.Equal(3, vm.SelectedChaptersCount);
+        Assert.Equal("แปลที่เลือก (3 ตอน)", vm.TranslateButtonText);
+        Assert.Equal("แปลซ้ำที่เลือก (3 ตอน)", vm.RetranslateMenuText);
+
+        bool confirmCalled = false;
+        vm.RequestConfirmDialog = _ => { confirmCalled = true; return Task.FromResult(true); };
+
+        await vm.StartTranslationAsync();
+
+        Assert.False(confirmCalled);
+        Assert.Equal(2, fakeLlm.CallCount);
+        Assert.Equal("คำแปลเดิมตอนหนึ่ง", vm.Chapters[0].TranslatedText);
+        Assert.Equal("คำแปลตอนสอง", vm.Chapters[1].TranslatedText);
+        Assert.Equal("คำแปลตอนสาม", vm.Chapters[2].TranslatedText);
+        Assert.Equal(string.Empty, vm.Chapters[3].TranslatedText);
+        Assert.Equal(ChapterStatus.Translated, vm.Chapters[1].Status);
+        Assert.Equal(ChapterStatus.Translated, vm.Chapters[2].Status);
+        Assert.Equal(ChapterStatus.NotTranslated, vm.Chapters[3].Status);
+    }
+
+    [Fact]
+    public async Task RetranslateAllAsync_MultipleSelectedChapters_ConfirmsAndForceRetranslatesAll()
+    {
+        var story = new Story { Title = "Batch Retranslate Story" };
+        story.Id = await _repository.InsertStoryAsync(story);
+
+        var ch1 = new Chapter { StoryId = story.Id, Ordinal = 1, Title = "ตอนที่ 1", OriginalText = "First alpha.", TranslatedText = "เก่าหนึ่ง", Status = ChapterStatus.Translated };
+        var ch2 = new Chapter { StoryId = story.Id, Ordinal = 2, Title = "ตอนที่ 2", OriginalText = "Second beta.", TranslatedText = "เก่าสอง", Status = ChapterStatus.Translated };
+        ch1.Id = await _repository.InsertChapterAsync(ch1);
+        ch2.Id = await _repository.InsertChapterAsync(ch2);
+
+        var fakeLlm = new GatedQueueLlmClient(
+            _ => Task.FromResult("ใหม่หนึ่ง"),
+            _ => Task.FromResult("ใหม่สอง"));
+
+        var vm = new MainViewModel(new AppSettings { EnableAutoGlossaryScan = false }, _database, deferInitialLoad: true)
+        {
+            LlmClientFactory = _ => fakeLlm
+        };
+        vm.SelectedStory = story;
+        await Task.Delay(150);
+
+        vm.Chapters[0].IsSelected = true;
+        vm.Chapters[1].IsSelected = true;
+        vm.NotifyChapterSelectionChanged();
+
+        // ปฏิเสธการยืนยัน -> ต้องไม่แปลซ้ำและคงคำแปลเดิม
+        bool confirmPrompted = false;
+        vm.RequestConfirmDialog = _ => { confirmPrompted = true; return Task.FromResult(false); };
+        await vm.RetranslateAllAsync();
+        Assert.True(confirmPrompted);
+        Assert.Equal(0, fakeLlm.CallCount);
+        Assert.Equal("เก่าหนึ่ง", vm.Chapters[0].TranslatedText);
+
+        // ยืนยันแปลซ้ำ -> ล้างคำแปลเดิมและแปลใหม่ทุกตอนที่เลือก
+        vm.RequestConfirmDialog = _ => Task.FromResult(true);
+        await vm.RetranslateAllAsync();
+        Assert.Equal(2, fakeLlm.CallCount);
+        Assert.Equal("ใหม่หนึ่ง", vm.Chapters[0].TranslatedText);
+        Assert.Equal("ใหม่สอง", vm.Chapters[1].TranslatedText);
+    }
+
+    [Fact]
+    public async Task ReadingMode_ChapterNavigationWorksWhileTranslatingWithoutHijackingSelection()
+    {
+        var story = new Story { Title = "Reading Nav Story" };
+        story.Id = await _repository.InsertStoryAsync(story);
+
+        var ch1 = new Chapter { StoryId = story.Id, Ordinal = 1, Title = "ตอนที่ 1", OriginalText = "One", TranslatedText = "คำแปลหนึ่ง", Status = ChapterStatus.Translated };
+        var ch2 = new Chapter { StoryId = story.Id, Ordinal = 2, Title = "ตอนที่ 2", OriginalText = "Two", Status = ChapterStatus.NotTranslated };
+        var ch3 = new Chapter { StoryId = story.Id, Ordinal = 3, Title = "ตอนที่ 3", OriginalText = "Three", Status = ChapterStatus.NotTranslated };
+        ch1.Id = await _repository.InsertChapterAsync(ch1);
+        ch2.Id = await _repository.InsertChapterAsync(ch2);
+        ch3.Id = await _repository.InsertChapterAsync(ch3);
+
+        var ch2Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCh2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fakeLlm = new GatedQueueLlmClient(
+            async _ =>
+            {
+                ch2Entered.TrySetResult();
+                await releaseCh2.Task;
+                return "คำแปลสอง";
+            },
+            _ => Task.FromResult("คำแปลสาม"));
+
+        var vm = new MainViewModel(new AppSettings { EnableAutoGlossaryScan = false }, _database, deferInitialLoad: true)
+        {
+            LlmClientFactory = _ => fakeLlm
+        };
+        vm.SelectedStory = story;
+        await Task.Delay(150);
+
+        vm.SelectedChapter = vm.Chapters[0];
+        vm.ToggleFocusMode();
+        Assert.True(vm.IsFocusMode);
+
+        vm.Chapters[1].IsSelected = true;
+        vm.Chapters[2].IsSelected = true;
+        vm.NotifyChapterSelectionChanged();
+
+        var batchTask = vm.StartTranslationAsync();
+        await ch2Entered.Task;
+        Assert.True(vm.IsTranslating);
+        Assert.Equal(vm.Chapters[0].Id, vm.SelectedChapter!.Id);
+
+        // ในโหมดอ่านขณะกำลังแปล ต้องสลับตอนอ่านได้ตามปกติ
+        vm.NextChapter();
+        Assert.Equal(vm.Chapters[1].Id, vm.SelectedChapter!.Id);
+        vm.PreviousChapter();
+        Assert.Equal(vm.Chapters[0].Id, vm.SelectedChapter!.Id);
+
+        releaseCh2.TrySetResult();
+        await batchTask;
+
+        // คิวแปลจบแล้ว ต้องไม่ดึงตอนที่กำลังอ่านหนีจากตอนที่ 1
+        Assert.Equal(vm.Chapters[0].Id, vm.SelectedChapter!.Id);
+        Assert.Equal("คำแปลสอง", vm.Chapters[1].TranslatedText);
+        Assert.Equal("คำแปลสาม", vm.Chapters[2].TranslatedText);
+
+        var dbChapters = await _repository.GetChaptersByStoryAsync(story.Id);
+        Assert.Equal(ChapterStatus.Translated, dbChapters[1].Status);
+        Assert.Equal(ChapterStatus.Translated, dbChapters[2].Status);
+    }
+
+    private sealed class GatedQueueLlmClient : ILlmClient
+    {
+        private readonly Queue<Func<CancellationToken, Task<string>>> _handlers;
+        public int CallCount { get; private set; }
+
+        public GatedQueueLlmClient(params Func<CancellationToken, Task<string>>[] handlers)
+        {
+            _handlers = new Queue<Func<CancellationToken, Task<string>>>(handlers);
+        }
+
+        public Task<(bool Success, string Message)> TestConnectionAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult((true, "OK"));
+
+        public Task<List<ModelInfo>> GetModelsAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(new List<ModelInfo>());
+
+        public async IAsyncEnumerable<string> StreamChatAsync(
+            IEnumerable<ChatMessage> messages,
+            float temperature = 0.3f,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            CallCount++;
+            string reply = _handlers.Count > 0
+                ? await _handlers.Dequeue()(cancellationToken)
+                : string.Empty;
+            yield return reply;
+        }
+    }
+
     private sealed class SynchronousProgress<T> : IProgress<T>
     {
         private readonly Action<T> _handler;
