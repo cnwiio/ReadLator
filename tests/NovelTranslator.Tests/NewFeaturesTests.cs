@@ -489,6 +489,74 @@ public class NewFeaturesTests : IDisposable
         Assert.Equal(ChapterStatus.Translated, dbChapters[2].Status);
     }
 
+    [Fact]
+    public async Task ImportFromUrlAsync_AllowedWhileTranslating_DoesNotResetIsTranslatingOrHijackSelectedChapter()
+    {
+        var story = new Story { Title = "Concurrent Import Story" };
+        story.Id = await _repository.InsertStoryAsync(story);
+
+        var ch1 = new Chapter { StoryId = story.Id, Ordinal = 1, Title = "ตอนที่ 1", OriginalText = "One", Status = ChapterStatus.NotTranslated };
+        var ch2 = new Chapter { StoryId = story.Id, Ordinal = 2, Title = "ตอนที่ 2", OriginalText = "Two", Status = ChapterStatus.NotTranslated };
+        ch1.Id = await _repository.InsertChapterAsync(ch1);
+        ch2.Id = await _repository.InsertChapterAsync(ch2);
+
+        var ch2Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCh2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fakeLlm = new GatedQueueLlmClient(async _ =>
+        {
+            ch2Entered.TrySetResult();
+            await releaseCh2.Task;
+            return "คำแปลสอง";
+        });
+
+        bool dialogOpened = false;
+        string? shownError = null;
+        var vm = new MainViewModel(new AppSettings { EnableAutoGlossaryScan = false }, _database, deferInitialLoad: true)
+        {
+            LlmClientFactory = _ => fakeLlm,
+            RequestWebImportDialog = () =>
+            {
+                dialogOpened = true;
+                return Task.FromResult<WebMultiImportOptions?>(
+                    new WebMultiImportOptions("http://localhost/blocked", WebImportRangeMode.ByCount, 1));
+            },
+            RequestShowErrorDialog = msg => shownError = msg
+        };
+
+        vm.Stories.Add(story);
+        vm.SelectedStory = story;
+        await Task.Delay(150);
+
+        vm.SelectedChapter = vm.Chapters[0];
+        vm.Chapters[1].IsSelected = true;
+        vm.NotifyChapterSelectionChanged();
+
+        var batchTask = vm.StartTranslationAsync();
+        await ch2Entered.Task;
+        Assert.True(vm.IsTranslating);
+
+        await vm.ImportFromUrlAsync();
+        Assert.True(dialogOpened);
+        Assert.False(string.IsNullOrWhiteSpace(shownError));
+        Assert.True(vm.IsTranslating);
+        Assert.False(vm.IsImportingFromWeb);
+
+        long selectedIdBeforeImport = vm.SelectedChapter!.Id;
+        await vm.ImportWebChapterAsync(new WebChapterResult("ตอนที่ 3: ใหม่", "เนื้อหาใหม่"), story);
+        Assert.Equal(3, vm.Chapters.Count);
+        Assert.Equal(selectedIdBeforeImport, vm.SelectedChapter!.Id);
+        Assert.NotEqual(vm.Chapters[2].Id, vm.SelectedChapter!.Id);
+        Assert.True(vm.IsTranslating);
+
+        releaseCh2.TrySetResult();
+        await batchTask;
+
+        Assert.False(vm.IsTranslating);
+        var dbChapters = await _repository.GetChaptersByStoryAsync(story.Id);
+        Assert.Equal(3, dbChapters.Count);
+        Assert.Equal("คำแปลสอง", dbChapters[1].TranslatedText);
+    }
+
     private sealed class GatedQueueLlmClient : ILlmClient
     {
         private readonly Queue<Func<CancellationToken, Task<string>>> _handlers;

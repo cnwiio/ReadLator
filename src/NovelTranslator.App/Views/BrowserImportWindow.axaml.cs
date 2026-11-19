@@ -192,11 +192,30 @@ public partial class BrowserImportWindow : Window
         StatusText.Text = "กำลังหยุดการดึงเนื้อหา...";
     }
 
+    private static string NormalizeVisitedUrl(string url)
+        => Uri.TryCreate(url, UriKind.Absolute, out var u) ? u.ToString() : url;
+
+    private string GetEffectiveBrowserUrl()
+    {
+        string? source = WebView.CoreWebView2?.Source;
+        if (!string.IsNullOrWhiteSpace(source) &&
+            !string.Equals(source, "about:blank", StringComparison.OrdinalIgnoreCase))
+        {
+            return source;
+        }
+        return UrlTextBox.Text?.Trim() ?? string.Empty;
+    }
+
     private bool TryBuildImportOptions(out WebMultiImportOptions? options, out string error)
     {
         options = null;
         error = string.Empty;
-        string url = WebView.CoreWebView2?.Source ?? UrlTextBox.Text ?? string.Empty;
+        string url = GetEffectiveBrowserUrl();
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            error = "กรุณาวาง URL หน้าเว็บนิยายก่อนดึงเนื้อหา";
+            return false;
+        }
 
         if (ImportModeCombo.SelectedIndex == 1)
         {
@@ -244,7 +263,11 @@ public partial class BrowserImportWindow : Window
         prev?.TrySetCanceled();
 
         using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
-        WebView.Navigate(targetUrl);
+        if (!WebView.Navigate(targetUrl))
+        {
+            Interlocked.CompareExchange(ref _pendingNavTcs, null, tcs);
+            throw new InvalidOperationException($"ไม่สามารถเปิดลิงก์: {targetUrl}");
+        }
 
         bool success = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(25), ct);
         if (!success)
@@ -258,7 +281,20 @@ public partial class BrowserImportWindow : Window
         ct.ThrowIfCancellationRequested();
 
         // ลองดึงเฉพาะ HTML ผ่านเซสชันเบราว์เซอร์โดยตรงก่อน (เร็ว ไม่ต้องโหลดรูป/โฆษณาทั้งหน้า)
-        string? fastHtml = await WebView.FetchHtmlViaBrowserSessionAsync(targetUrl);
+        string? fastHtml = null;
+        try
+        {
+            fastHtml = await WebView.FetchHtmlViaBrowserSessionAsync(targetUrl, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            fastHtml = null;
+        }
+
         if (!string.IsNullOrWhiteSpace(fastHtml))
         {
             try
@@ -313,14 +349,58 @@ public partial class BrowserImportWindow : Window
         var ct = _importCts.Token;
 
         int importedCount = 0;
+        bool shouldClose = false;
 
         try
         {
-            string currentUrl = WebView.CoreWebView2?.Source ?? UrlTextBox.Text ?? "https://localhost/";
+            string rawInputUrl = UrlTextBox.Text?.Trim() ?? string.Empty;
+            if (WebChapterImportService.IsTemplateUrl(rawInputUrl))
+            {
+                int firstNum = options.Mode == WebImportRangeMode.ByRange ? Math.Max(1, options.StartChapter) : 1;
+                int total = options.EffectiveCount;
+                for (int i = 0; i < total; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    string? targetUrl = WebChapterImportService.TryReplaceUrlChapterNumber(rawInputUrl, firstNum + i);
+                    if (string.IsNullOrWhiteSpace(targetUrl)) break;
+
+                    StatusText.Text = $"กำลังดึงตอนที่ {i + 1}/{total}...";
+                    var (chapter, _) = await FetchChapterInBrowserAsync(targetUrl, ct);
+                    await _onImported(chapter);
+                    importedCount++;
+                    StatusText.Text = $"นำเข้าแล้ว ({importedCount}/{total}): {chapter.Title}";
+                }
+
+                if (closeAfterImport && importedCount > 0)
+                {
+                    shouldClose = true;
+                    return;
+                }
+
+                StatusText.Text = $"นำเข้าเสร็จสิ้น {importedCount} ตอน";
+                return;
+            }
+
+            string? loadedSource = WebView.CoreWebView2?.Source;
+            if (string.IsNullOrWhiteSpace(loadedSource) ||
+                string.Equals(loadedSource, "about:blank", StringComparison.OrdinalIgnoreCase))
+            {
+                StatusText.Text = "กำลังโหลดหน้าเว็บ...";
+                await NavigateAndWaitAsync(options.Url, ct);
+            }
+
+            string currentUrl = GetEffectiveBrowserUrl();
+            if (string.IsNullOrWhiteSpace(currentUrl))
+            {
+                currentUrl = "https://localhost/";
+            }
+
             StatusText.Text = "กำลังดึงเนื้อหาจากหน้าเว็บ (Reader Mode)...";
             string initialHtml = await WebView.GetPageHtmlAsync();
 
-            if (options.Mode == WebImportRangeMode.ByCount && options.EffectiveCount == 1)
+            int? currentUrlChapterNum = WebChapterImportService.ExtractUrlChapterNumber(currentUrl);
+            if (options.EffectiveCount == 1 &&
+                (options.Mode == WebImportRangeMode.ByCount || currentUrlChapterNum == options.StartChapter))
             {
                 var result = WebChapterImportService.ExtractFromHtml(currentUrl, initialHtml);
                 await _onImported(result);
@@ -328,7 +408,7 @@ public partial class BrowserImportWindow : Window
 
                 if (closeAfterImport)
                 {
-                    Close();
+                    shouldClose = true;
                     return;
                 }
 
@@ -338,6 +418,7 @@ public partial class BrowserImportWindow : Window
 
             bool isTocPage = WebChapterImportService.TryAnalyzePageForBatchImport(
                 currentUrl, initialHtml, options.Mode, out var tocLinks, out var firstArticle);
+            bool stoppedDueToMissingNext = false;
 
             if (isTocPage)
             {
@@ -388,19 +469,19 @@ public partial class BrowserImportWindow : Window
 
                     if (currentChapter == null)
                     {
-                        if (string.IsNullOrWhiteSpace(targetUrl) || !visited.Add(targetUrl))
+                        if (string.IsNullOrWhiteSpace(targetUrl) || !visited.Add(NormalizeVisitedUrl(targetUrl)))
                         {
                             break;
                         }
 
                         StatusText.Text = $"กำลังดึงตอนที่ {i + 1}/{total}...";
                         var (fetchedChapter, actualUrl) = await FetchChapterInBrowserAsync(targetUrl, ct);
-                        visited.Add(actualUrl);
+                        visited.Add(NormalizeVisitedUrl(actualUrl));
                         currentChapter = fetchedChapter;
                     }
                     else
                     {
-                        visited.Add(targetUrl!);
+                        visited.Add(NormalizeVisitedUrl(targetUrl!));
                     }
 
                     await _onImported(currentChapter);
@@ -410,11 +491,12 @@ public partial class BrowserImportWindow : Window
                     if (i + 1 >= total) break;
 
                     string? nextUrl = useRangePattern
-                        ? WebChapterImportService.TryReplaceUrlChapterNumber(basePatternUrl, start + i + 1) ?? currentChapter.NextChapterUrl
+                        ? currentChapter.NextChapterUrl ?? WebChapterImportService.TryReplaceUrlChapterNumber(basePatternUrl, start + i + 1)
                         : currentChapter.NextChapterUrl;
 
-                    if (string.IsNullOrWhiteSpace(nextUrl) || visited.Contains(nextUrl))
+                    if (string.IsNullOrWhiteSpace(nextUrl) || visited.Contains(NormalizeVisitedUrl(nextUrl)))
                     {
+                        stoppedDueToMissingNext = string.IsNullOrWhiteSpace(nextUrl);
                         break;
                     }
 
@@ -425,11 +507,13 @@ public partial class BrowserImportWindow : Window
 
             if (closeAfterImport && importedCount > 0)
             {
-                Close();
+                shouldClose = true;
                 return;
             }
 
-            StatusText.Text = $"นำเข้าเสร็จสิ้น {importedCount} ตอน";
+            StatusText.Text = stoppedDueToMissingNext && importedCount < options.EffectiveCount
+                ? $"นำเข้าได้ {importedCount}/{options.EffectiveCount} ตอน (ไม่พบลิงก์ตอนถัดไปในหน้าเว็บนี้ — ลองเปิดหน้าสารบัญหรือระบุลิงก์แบบ {{n}})"
+                : $"นำเข้าเสร็จสิ้น {importedCount} ตอน";
         }
         catch (OperationCanceledException)
         {
@@ -445,7 +529,14 @@ public partial class BrowserImportWindow : Window
         {
             _importCts?.Dispose();
             _importCts = null;
-            SetBusyState(false);
+            if (shouldClose)
+            {
+                Dispatcher.UIThread.Post(Close, DispatcherPriority.Background);
+            }
+            else
+            {
+                SetBusyState(false);
+            }
         }
     }
 }

@@ -328,7 +328,14 @@ public partial class MainViewModel : ObservableObject
     private string _progressText = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsBusyWithProgress))]
     private bool _isTranslating;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsBusyWithProgress))]
+    private bool _isImportingFromWeb;
+
+    public bool IsBusyWithProgress => IsTranslating || IsImportingFromWeb;
 
     [ObservableProperty]
     private string _saveStatusText = string.Empty;
@@ -1982,8 +1989,10 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     public async Task ImportFromUrlAsync()
     {
-        if (SelectedStory == null || IsTranslating) return;
+        if (SelectedStory == null || IsImportingFromWeb) return;
         if (RequestWebImportDialog == null && RequestPromptDialog == null) return;
+
+        var targetStory = SelectedStory;
 
         WebMultiImportOptions? options = null;
         if (RequestWebImportDialog != null)
@@ -2007,12 +2016,16 @@ public partial class MainViewModel : ObservableObject
         var ct = _webImportCts.Token;
 
         int importedCount = 0;
-        IsTranslating = true;
-        IsTranslatingIndeterminate = options.EffectiveCount <= 1;
-        TranslationProgressPercentage = 0;
-        HasError = false;
-        LastErrorDetails = string.Empty;
-        ProgressText = "กำลังเตรียมดึงเนื้อหาจากเว็บ...";
+        string lastImportedTitle = string.Empty;
+        IsImportingFromWeb = true;
+        if (!IsTranslating)
+        {
+            IsTranslatingIndeterminate = options.EffectiveCount <= 1;
+            TranslationProgressPercentage = 0;
+            HasError = false;
+            LastErrorDetails = string.Empty;
+            ProgressText = "กำลังเตรียมดึงเนื้อหาจากเว็บ...";
+        }
         SaveStatusText = "กำลังดึงเนื้อหาจากเว็บ...";
 
         try
@@ -2022,20 +2035,47 @@ public partial class MainViewModel : ObservableObject
                 async (result, current, total) =>
                 {
                     importedCount = current;
-                    await ImportWebChapterInternalAsync(result, selectChapter: current == 1);
-                    TranslationProgressPercentage = total > 0 ? Math.Round(current * 100.0 / total) : 0;
-                    ProgressText = $"กำลังนำเข้าจากเว็บ ({current}/{total}): {result.Title}";
+                    lastImportedTitle = result.Title;
+                    await ImportWebChapterInternalAsync(
+                        result,
+                        selectChapter: current == 1 && !IsTranslating && !IsFocusMode,
+                        targetStory);
+                    SaveStatusText = $"กำลังนำเข้าจากเว็บ ({current}/{total}): {result.Title}";
+                    if (!IsTranslating)
+                    {
+                        TranslationProgressPercentage = total > 0 ? Math.Round(current * 100.0 / total) : 0;
+                        ProgressText = $"กำลังนำเข้าจากเว็บ ({current}/{total}): {result.Title}";
+                    }
                 },
                 ct);
 
-            ProgressText = string.Empty;
-            SaveStatusText = importedCount <= 1
-                ? $"นำเข้า \"{SelectedChapter?.Title ?? "ตอนจากเว็บ"}\" เรียบร้อย"
-                : $"นำเข้าจากเว็บแล้ว {importedCount} ตอน";
+            if (!IsTranslating)
+            {
+                ProgressText = string.Empty;
+            }
+
+            if (options.EffectiveCount > 1 && importedCount < options.EffectiveCount)
+            {
+                SaveStatusText = $"นำเข้าได้ {importedCount}/{options.EffectiveCount} ตอน (ไม่พบลิงก์ตอนถัดไปในหน้าเว็บนี้)";
+            }
+            else if (importedCount <= 1)
+            {
+                string title = string.IsNullOrWhiteSpace(lastImportedTitle)
+                    ? SelectedChapter?.Title ?? "ตอนจากเว็บ"
+                    : lastImportedTitle;
+                SaveStatusText = $"นำเข้า \"{title}\" เรียบร้อย";
+            }
+            else
+            {
+                SaveStatusText = $"นำเข้าจากเว็บแล้ว {importedCount} ตอน";
+            }
         }
         catch (OperationCanceledException)
         {
-            ProgressText = string.Empty;
+            if (!IsTranslating)
+            {
+                ProgressText = string.Empty;
+            }
             SaveStatusText = $"หยุดการนำเข้าแล้ว (บันทึกไว้ {importedCount} ตอน)";
         }
         catch (Exception ex) when (importedCount == 0
@@ -2043,7 +2083,10 @@ public partial class MainViewModel : ObservableObject
                                    && (RequestOpenBrowserMultiImport != null || RequestOpenBrowserImport != null))
         {
             // เว็บบล็อก HttpClient หรือโหลดด้วย JS — สลับไปเปิดเบราว์เซอร์ WebView ให้อัตโนมัติ
-            ProgressText = string.Empty;
+            if (!IsTranslating)
+            {
+                ProgressText = string.Empty;
+            }
             SaveStatusText = "เว็บอาจป้องกันบอท กำลังเปิดเบราว์เซอร์...";
             if (RequestOpenBrowserMultiImport != null)
             {
@@ -2056,7 +2099,10 @@ public partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            ProgressText = string.Empty;
+            if (!IsTranslating)
+            {
+                ProgressText = string.Empty;
+            }
             if (importedCount > 0)
             {
                 SaveStatusText = $"นำเข้าได้ {importedCount}/{options.EffectiveCount} ตอน (หยุดที่: {ex.Message})";
@@ -2069,8 +2115,11 @@ public partial class MainViewModel : ObservableObject
         }
         finally
         {
-            IsTranslating = false;
-            IsTranslatingIndeterminate = false;
+            IsImportingFromWeb = false;
+            if (!IsTranslating)
+            {
+                IsTranslatingIndeterminate = false;
+            }
             _webImportCts?.Dispose();
             _webImportCts = null;
         }
@@ -2084,7 +2133,7 @@ public partial class MainViewModel : ObservableObject
     }
 
     public Task ImportWebChapterAsync(WebChapterResult result, Story? targetStory = null)
-        => ImportWebChapterInternalAsync(result, selectChapter: true, targetStory);
+        => ImportWebChapterInternalAsync(result, selectChapter: !IsTranslating && !IsFocusMode, targetStory);
 
     private async Task ImportWebChapterInternalAsync(WebChapterResult result, bool selectChapter, Story? targetStory = null)
     {
@@ -2112,7 +2161,9 @@ public partial class MainViewModel : ObservableObject
             return;
         }
 
-        if (SelectedChapter != null &&
+        if (!IsTranslating &&
+            SelectedChapter != null &&
+            !ReferenceEquals(SelectedChapter, _translatingChapter) &&
             (string.IsNullOrWhiteSpace(OriginalText) || OriginalText.Trim() == DefaultPlaceholderText) &&
             string.IsNullOrWhiteSpace(TranslatedText) &&
             string.IsNullOrWhiteSpace(SelectedChapter.TranslatedText))

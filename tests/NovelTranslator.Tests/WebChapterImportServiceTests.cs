@@ -401,6 +401,118 @@ public class WebChapterImportServiceTests
         Assert.Contains("สายลมหนาวพัดผ่านหุบเขา", result.Content);
     }
 
+    [Fact]
+    public void TryAnalyzePageForBatchImport_ChapterPageWithSidebarLinks_InByRangeMode_IsNotTreatedAsToc()
+    {
+        const string html = """
+            <!DOCTYPE html>
+            <html>
+            <head><title>บทที่ 1: จุดเริ่มต้น - NovelSite</title></head>
+            <body>
+                <nav>
+                    <a href="/novel/my-story/ch-1">ตอนที่ 1</a>
+                    <a href="/novel/my-story/ch-2">ตอนที่ 2</a>
+                    <a href="/novel/my-story/ch-3">ตอนที่ 3</a>
+                    <a href="/novel/my-story/ch-4">ตอนที่ 4</a>
+                    <a href="/novel/my-story/ch-5">ตอนที่ 5</a>
+                    <a href="/novel/my-story/ch-6">ตอนที่ 6</a>
+                </nav>
+                <div class="reading-content">
+                    <div class="text-left">
+                        <p>เสียงลมพัดผ่านยอดไม้ในยามค่ำคืนขณะที่ผู้กล้าหนุ่มก้าวออกจากประตูเมืองเก่าเพื่อเริ่มการเดินทางอันยาวไกลข้ามภูเขาหิมะ</p>
+                        <p>ในมือของเขามีเพียงตะเกียงน้ำมันเล็ก ๆ และแผนที่โบราณที่บรรพบุรุษทิ้งไว้ให้ก่อนออกเดินทางไปยังดินแดนตะวันออก</p>
+                    </div>
+                </div>
+            </body>
+            </html>
+            """;
+
+        bool isToc = WebChapterImportService.TryAnalyzePageForBatchImport(
+            "https://example.com/novel/my-story/ch-1",
+            html,
+            WebImportRangeMode.ByRange,
+            out _,
+            out var firstArticle);
+
+        Assert.False(isToc);
+        Assert.NotNull(firstArticle);
+        Assert.Contains("เสียงลมพัดผ่านยอดไม้", firstArticle!.Content);
+    }
+
+    [Fact]
+    public void ExtractNextChapterUrl_SupportsThaiEncodedUrls_ParentNavNext_AndSelectDropdown()
+    {
+        const string parentNavHtml = """
+            <!DOCTYPE html>
+            <html><body>
+                <div class="nav-next"><a href="/novel/story/%E0%B8%9A%E0%B8%97%E0%B8%97%E0%B8%B5%E0%B9%88-2">บทที่ 2</a></div>
+            </body></html>
+            """;
+        string? fromParentNav = WebChapterImportService.ExtractNextChapterUrl(
+            "https://example.com/novel/story/%E0%B8%9A%E0%B8%97%E0%B8%97%E0%B8%B5%E0%B9%88-1", parentNavHtml);
+        Assert.NotNull(fromParentNav);
+        Assert.Equal("https://example.com/novel/story/บทที่-2", Uri.UnescapeDataString(fromParentNav!));
+
+        const string thaiLabelHtml = """
+            <!DOCTYPE html>
+            <html><body>
+                <a href="/ch/2">บทต่อไป</a>
+            </body></html>
+            """;
+        Assert.Equal("https://example.com/ch/2",
+            WebChapterImportService.ExtractNextChapterUrl("https://example.com/ch/1", thaiLabelHtml));
+
+        const string encodedThaiUrl = "https://example.com/novel/s/%E0%B8%9A%E0%B8%97%E0%B8%97%E0%B8%B5%E0%B9%88-1";
+        Assert.Equal(1, WebChapterImportService.ExtractUrlChapterNumber(encodedThaiUrl));
+        string? incrementedThaiUrl = WebChapterImportService.ExtractNextChapterUrl(encodedThaiUrl, "<html><body><p>Body</p></body></html>");
+        Assert.NotNull(incrementedThaiUrl);
+        Assert.Equal("https://example.com/novel/s/บทที่-2", Uri.UnescapeDataString(incrementedThaiUrl!));
+
+        const string selectHtml = """
+            <!DOCTYPE html>
+            <html><body>
+                <select class="single-chapter-select">
+                    <option value="/novel/story/ch-3">ตอนที่ 3</option>
+                    <option value="/novel/story/ch-2" selected="selected">ตอนที่ 2</option>
+                    <option value="/novel/story/ch-1">ตอนที่ 1</option>
+                </select>
+            </body></html>
+            """;
+        Assert.Equal("https://example.com/novel/story/ch-3",
+            WebChapterImportService.ExtractNextChapterUrl("https://example.com/novel/story/ch-2", selectHtml));
+    }
+
+    [Fact]
+    public void ExtractChapterLinksFromTocHtml_IgnoresSidebarAndOtherNovels()
+    {
+        const string tocHtml = """
+            <!DOCTYPE html>
+            <html><body>
+                <aside><a href="/novel/my-story/ch-999">ตอนที่ 999</a></aside>
+                <div class="sidebar"><a href="/novel/side-story/ch-1">ตอนที่ 1: Side</a></div>
+                <div class="popular"><a href="/novel/other-story/chapter-50">Chapter 50: Other</a></div>
+                <ul class="chapters">
+                    <li><a href="/novel/my-story/ch-3">บทที่ 3</a></li>
+                    <li><a href="/novel/my-story/ch-2">บทที่ 2</a></li>
+                    <li><a href="/novel/my-story/ch-1">บทที่ 1</a></li>
+                </ul>
+            </body></html>
+            """;
+
+        var links = WebChapterImportService.ExtractChapterLinksFromTocHtml(
+            "https://example.com/novel/my-story/", tocHtml);
+
+        Assert.Equal(3, links.Count);
+        Assert.DoesNotContain(links, l => l.Url.Contains("other-story", StringComparison.Ordinal));
+        Assert.DoesNotContain(links, l => l.Url.Contains("ch-999", StringComparison.Ordinal));
+
+        var selected = WebChapterImportService.SelectTocLinksForImport(
+            links, WebImportRangeMode.ByCount, count: 2, startChapter: 1, endChapter: 2);
+        Assert.Equal(2, selected.Count);
+        Assert.Equal("https://example.com/novel/my-story/ch-1", selected[0].Url);
+        Assert.Equal("https://example.com/novel/my-story/ch-2", selected[1].Url);
+    }
+
     private sealed class StubHttpMessageHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage> _handler;

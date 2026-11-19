@@ -4,7 +4,7 @@
         x:Class="NovelTranslator.App.Views.MainWindow"
         x:DataType="vm:MainViewModel"
         Icon="/Assets/avalonia-logo.ico"
-        Title="โปรแกรมแปลนิยายด้วย AI (NovelTranslator) v7.6"
+        Title="โปรแกรมแปลนิยายด้วย AI (NovelTranslator) v7.7"
         Width="1400" Height="880"
         MinWidth="960" MinHeight="640"
         WindowStartupLocation="CenterScreen"
@@ -397,7 +397,7 @@
                                     <Button Content="ดูรายละเอียด" Command="{Binding ShowErrorDialogCommand}" Height="24" FontSize="11" Padding="8,0" />
                                 </StackPanel>
                             </Grid>
-                            <Grid ColumnDefinitions="*, Auto" IsVisible="{Binding IsTranslating}">
+                            <Grid ColumnDefinitions="*, Auto" IsVisible="{Binding IsBusyWithProgress}">
                                 <ProgressBar Grid.Column="0" Minimum="0" Maximum="100" Value="{Binding TranslationProgressPercentage}"
                                              IsIndeterminate="{Binding IsTranslatingIndeterminate}"
                                              Height="4" Foreground="#2563EB" VerticalAlignment="Center" />

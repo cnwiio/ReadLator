@@ -4,7 +4,7 @@
 
 #define MyAppName "NovelTranslator"
 #ifndef MyAppVersion
-  #define MyAppVersion "7.6.0"
+  #define MyAppVersion "7.7.0"
 #endif
 #define MyAppExeName "NovelTranslator.App.exe"
 

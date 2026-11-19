@@ -73,7 +73,7 @@ public static class WebChapterImportService
         WebMultiImportOptions options,
         Func<WebChapterResult, int, int, Task> onChapterFetched,
         CancellationToken cancellationToken = default)
-        => FetchChaptersBatchAsync(options, onChapterFetched, HttpClient, 0, cancellationToken);
+        => FetchChaptersBatchAsync(options, onChapterFetched, HttpClient, 250, cancellationToken);
 
     internal static async Task<int> FetchChaptersBatchAsync(
         WebMultiImportOptions options,
@@ -120,6 +120,15 @@ public static class WebChapterImportService
         }
 
         var (initialUrl, initialHtml) = await FetchRawHtmlAsync(rawUrl, client, cancellationToken);
+        if (options.Mode == WebImportRangeMode.ByCount &&
+            totalTarget == 1 &&
+            TryExtractArticle(initialUrl, initialHtml, out var singleChapter, out _, out _))
+        {
+            imported = 1;
+            await onChapterFetched(singleChapter!, 1, 1);
+            return 1;
+        }
+
         bool isTocPage = TryAnalyzePageForBatchImport(initialUrl, initialHtml, options.Mode, out var tocLinks, out var firstArticle);
 
         if (isTocPage)
@@ -193,7 +202,7 @@ public static class WebChapterImportService
             if (i + 1 >= totalTarget) break;
 
             string? nextUrl = useRangeUrlPattern
-                ? TryReplaceUrlChapterNumber(initialUrl, startChapter + i + 1) ?? currentChapter.NextChapterUrl
+                ? currentChapter.NextChapterUrl ?? TryReplaceUrlChapterNumber(initialUrl, startChapter + i + 1)
                 : currentChapter.NextChapterUrl;
 
             if (string.IsNullOrWhiteSpace(nextUrl) || visited.Contains(nextUrl))
@@ -222,10 +231,14 @@ public static class WebChapterImportService
         out WebChapterResult? firstArticle)
     {
         tocLinks = ExtractChapterLinksFromTocHtml(pageUrl, html);
-        bool hasArticle = TryExtractArticle(pageUrl, html, out firstArticle, out int unitCount);
+        bool hasArticle = TryExtractArticle(pageUrl, html, out firstArticle, out int unitCount, out bool isSpecificNovelContainer);
 
-        bool isTocPage = tocLinks.Count > 0
-            && (!hasArticle || (tocLinks.Count >= 5 && (mode == WebImportRangeMode.ByRange || unitCount < 180)));
+        bool hasUrlChapterNum = ExtractUrlChapterNumber(pageUrl).HasValue;
+        bool isTocPage = tocLinks.Count > 0 && (
+            !hasArticle ||
+            (!isSpecificNovelContainer && !hasUrlChapterNum && (
+                (tocLinks.Count >= 5 && unitCount < 160) ||
+                (tocLinks.Count >= 10 && unitCount < 350))));
 
         return isTocPage;
     }
@@ -265,7 +278,13 @@ public static class WebChapterImportService
             return ordered.Skip(Math.Max(0, startChapter - 1)).Take(take).ToList();
         }
 
-        return tocLinks.Take(Math.Clamp(count, 1, 200)).ToList();
+        var orderedCount = tocLinks.ToList();
+        if (orderedCount.Count >= 2 && orderedCount[0].ChapterNumber.HasValue && orderedCount[^1].ChapterNumber.HasValue &&
+            orderedCount[0].ChapterNumber > orderedCount[^1].ChapterNumber)
+        {
+            orderedCount.Reverse();
+        }
+        return orderedCount.Take(Math.Clamp(count, 1, 200)).ToList();
     }
 
     private static async Task<(string FinalUrl, string Html)> FetchRawHtmlAsync(string url, HttpClient httpClient, CancellationToken cancellationToken)
@@ -331,7 +350,7 @@ public static class WebChapterImportService
             throw new InvalidOperationException("หน้าเว็บไม่มีเนื้อหา HTML");
         }
 
-        if (!TryExtractArticle(url, html, out var result, out _))
+        if (!TryExtractArticle(url, html, out var result, out _, out _))
         {
             throw new InvalidOperationException(
                 "ไม่พบเนื้อหาบทความในหน้าเว็บนี้ (เว็บอาจโหลดเนื้อหาด้วย JavaScript หรือมีระบบป้องกัน) กรุณาคัดลอกข้อความมาวางเอง");
@@ -340,10 +359,16 @@ public static class WebChapterImportService
         return result!;
     }
 
-    private static bool TryExtractArticle(string url, string html, out WebChapterResult? result, out int unitCount)
+    private static bool TryExtractArticle(
+        string url,
+        string html,
+        out WebChapterResult? result,
+        out int unitCount,
+        out bool isSpecificNovelContainer)
     {
         result = null;
         unitCount = 0;
+        isSpecificNovelContainer = false;
 
         if (string.IsNullOrWhiteSpace(html)) return false;
 
@@ -356,14 +381,15 @@ public static class WebChapterImportService
             !string.IsNullOrWhiteSpace(readerText) &&
             (article.IsReadable || readerText.Length >= 80);
 
-        bool domOk = TryExtractFromNovelDom(html, out string? domRawTitle, out string domContent, out bool isSpecificNovelContainer);
+        bool domOk = TryExtractFromNovelDom(html, out string? domRawTitle, out string domContent, out bool domSpecific);
 
         string normalized;
         string? rawTitle;
-        if (domOk && (!readerOk || (isSpecificNovelContainer && domContent.Length >= readerText.Length * 0.5) || domContent.Length > readerText.Length * 1.2))
+        if (domOk && (!readerOk || (domSpecific && domContent.Length >= readerText.Length * 0.5) || domContent.Length > readerText.Length * 1.2))
         {
             normalized = domContent;
             rawTitle = !string.IsNullOrWhiteSpace(domRawTitle) ? domRawTitle : article?.Title;
+            isSpecificNovelContainer = domSpecific;
         }
         else if (readerOk)
         {
@@ -570,14 +596,22 @@ public static class WebChapterImportService
     private static readonly string[] NextTextExact =
     {
         "next", "next chapter", "next page", "next >", "next »", "next →",
-        "ตอนถัดไป", "ตอนต่อไป", "ถัดไป", "บทถัดไป",
+        "ตอนถัดไป", "ตอนต่อไป", "ถัดไป", "บทถัดไป", "บทต่อไป", "ตอนหน้า", "บทหน้า", "หน้าถัดไป", "ต่อไป",
+        "next chapter >", "next chapter »",
         "下一章", "下一节", "下一页", "次へ", "次の話", "다음화"
+    };
+
+    private static readonly string[] NextSymbolTextExact =
+    {
+        ">", "»", "→"
     };
 
     private static readonly string[] NextAttrMarkers =
     {
-        "next-chap", "next_chap", "btn-next", "chr-next", "next_url", "nextchapter", "chap-next", "chapter-next",
-        "next_page", "nav-next", "next-post"
+        "next-chap", "next_chap", "btn-next", "btn_next", "next-btn", "next_btn",
+        "chr-next", "next_url", "nextchapter", "chap-next", "chap_next", "chapter-next", "chapter_next",
+        "next_page", "next-page", "nav-next", "next-post", "post-next",
+        "next-link", "next_link", "nextlink", "next-ep", "next_ep", "next-article"
     };
 
     public static string? ExtractNextChapterUrl(string currentUrl, string html)
@@ -613,6 +647,7 @@ public static class WebChapterImportService
             }
         }
 
+        string? symbolFallback = null;
         foreach (var anchor in doc.QuerySelectorAll("a[href]"))
         {
             string text = NormalizeWhitespace(anchor.TextContent).ToLowerInvariant();
@@ -620,8 +655,16 @@ public static class WebChapterImportService
             string title = (anchor.GetAttribute("title") ?? string.Empty).Trim().ToLowerInvariant();
             string id = (anchor.GetAttribute("id") ?? string.Empty).Trim().ToLowerInvariant();
             string cls = (anchor.GetAttribute("class") ?? string.Empty).Trim().ToLowerInvariant();
+            string parentId = (anchor.ParentElement?.GetAttribute("id") ?? string.Empty).Trim().ToLowerInvariant();
+            string parentCls = (anchor.ParentElement?.GetAttribute("class") ?? string.Empty).Trim().ToLowerInvariant();
 
-            if (cls.Contains("disabled") || cls.Contains("prev") || id.Contains("prev"))
+            if (cls.Contains("disabled") || cls.Contains("prev") || id.Contains("prev") ||
+                parentCls.Contains("disabled") || parentCls.Contains("prev") || parentId.Contains("prev"))
+            {
+                continue;
+            }
+
+            if (anchor.Closest("#comments, .comments, .comment-list, .comment-navigation") != null)
             {
                 continue;
             }
@@ -630,21 +673,125 @@ public static class WebChapterImportService
                 || (aria.Length > 0 && aria.Length <= 40 && IsNextLabel(aria))
                 || (title.Length > 0 && title.Length <= 40 && IsNextLabel(title));
 
-            bool isAttrMatch = NextAttrMarkers.Any(m => id.Contains(m, StringComparison.Ordinal) || cls.Contains(m, StringComparison.Ordinal));
+            bool isAttrMatch = IsNextAttrMatch(id, cls) || IsNextAttrMatch(parentId, parentCls);
 
             if (isTextMatch || isAttrMatch)
             {
                 string? candidate = ResolveSafeUrl(baseUri, anchor.GetAttribute("href"), currentClean);
                 if (candidate != null) return candidate;
             }
+
+            if (symbolFallback == null &&
+                NextSymbolTextExact.Contains(text, StringComparer.Ordinal) &&
+                anchor.Closest("header, footer, aside, .sidebar, #sidebar") == null)
+            {
+                symbolFallback = ResolveSafeUrl(baseUri, anchor.GetAttribute("href"), currentClean);
+            }
         }
+
+        string? selectNext = TryExtractNextChapterFromSelect(doc, baseUri, currentClean);
+        if (selectNext != null) return selectNext;
+
+        if (symbolFallback != null) return symbolFallback;
 
         return TryIncrementUrlChapterNumber(currentClean);
     }
 
+    private static bool IsNextAttrMatch(string id, string cls)
+        => HasClassToken(cls, "next")
+            || NextAttrMarkers.Any(m => id.Contains(m, StringComparison.Ordinal) || cls.Contains(m, StringComparison.Ordinal));
+
+    private static bool HasClassToken(string classAttr, string token)
+    {
+        if (string.IsNullOrWhiteSpace(classAttr)) return false;
+        return classAttr.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .Any(c => c.Equals(token, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string? TryExtractNextChapterFromSelect(AngleSharp.Dom.IDocument doc, Uri baseUri, string currentClean)
+    {
+        string baseHost = NormalizeHost(baseUri.Host);
+        foreach (var select in doc.QuerySelectorAll("select"))
+        {
+            var options = select.QuerySelectorAll("option").ToList();
+            if (options.Count < 2) continue;
+
+            var urls = new string?[options.Count];
+            int validUrlCount = 0;
+            int selectedIdx = -1;
+
+            for (int i = 0; i < options.Count; i++)
+            {
+                var opt = options[i];
+                string raw = (opt.GetAttribute("data-redirect")
+                    ?? opt.GetAttribute("data-url")
+                    ?? opt.GetAttribute("value")
+                    ?? string.Empty).Trim();
+
+                bool looksLikeChapterOptionUrl = raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                    || raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                    || raw.StartsWith('/')
+                    || raw.EndsWith(".html", StringComparison.OrdinalIgnoreCase)
+                    || raw.EndsWith(".htm", StringComparison.OrdinalIgnoreCase)
+                    || TextChapterNumRegex.IsMatch(NormalizeWhitespace(opt.TextContent));
+
+                if (looksLikeChapterOptionUrl &&
+                    !raw.StartsWith('#') &&
+                    !raw.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase) &&
+                    Uri.TryCreate(baseUri, raw, out var resolved) &&
+                    (resolved.Scheme == Uri.UriSchemeHttp || resolved.Scheme == Uri.UriSchemeHttps) &&
+                    !IsBlockedUri(resolved) &&
+                    string.Equals(NormalizeHost(resolved.Host), baseHost, StringComparison.OrdinalIgnoreCase))
+                {
+                    string clean = StripFragment(resolved).ToString();
+                    urls[i] = clean;
+                    validUrlCount++;
+                    if (selectedIdx < 0 && (opt.HasAttribute("selected") || string.Equals(clean, currentClean, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        selectedIdx = i;
+                    }
+                }
+                else if (selectedIdx < 0 && opt.HasAttribute("selected"))
+                {
+                    selectedIdx = i;
+                }
+            }
+
+            if (validUrlCount < 2 || selectedIdx < 0) continue;
+
+            int? firstNum = ExtractOptionChapterNumber(options[0], urls[0]);
+            int? lastNum = ExtractOptionChapterNumber(options[^1], urls[^1]);
+            bool isDescending = firstNum.HasValue && lastNum.HasValue && firstNum.Value > lastNum.Value;
+            int nextIdx = isDescending ? selectedIdx - 1 : selectedIdx + 1;
+
+            if (nextIdx >= 0 && nextIdx < options.Count &&
+                !string.IsNullOrWhiteSpace(urls[nextIdx]) &&
+                !string.Equals(urls[nextIdx], currentClean, StringComparison.OrdinalIgnoreCase))
+            {
+                return urls[nextIdx];
+            }
+        }
+
+        return null;
+    }
+
+    private static int? ExtractOptionChapterNumber(IElement option, string? optionUrl)
+    {
+        string text = NormalizeWhitespace(option.TextContent);
+        var tm = TextChapterNumRegex.Match(text);
+        if (tm.Success && int.TryParse(tm.Groups[1].Value, out int n)) return n;
+
+        var lm = LeadingNumRegex.Match(text);
+        if (lm.Success && int.TryParse(lm.Groups[1].Value, out int l)) return l;
+
+        return !string.IsNullOrWhiteSpace(optionUrl) ? ExtractUrlChapterNumber(optionUrl) : null;
+    }
+
     private static bool IsNextLabel(string lowerText)
     {
-        if (lowerText.Contains("prev", StringComparison.Ordinal) || lowerText.Contains("ก่อนหน้า", StringComparison.Ordinal))
+        if (lowerText.Contains("prev", StringComparison.Ordinal) ||
+            lowerText.Contains("ก่อนหน้า", StringComparison.Ordinal) ||
+            lowerText.Contains("ย้อนกลับ", StringComparison.Ordinal))
         {
             return false;
         }
@@ -655,8 +802,12 @@ public static class WebChapterImportService
         }
 
         return lowerText.StartsWith("next chapter", StringComparison.Ordinal)
+            || lowerText.StartsWith("next ", StringComparison.Ordinal)
             || lowerText.StartsWith("ตอนถัดไป", StringComparison.Ordinal)
             || lowerText.StartsWith("ตอนต่อไป", StringComparison.Ordinal)
+            || lowerText.StartsWith("ตอนหน้า", StringComparison.Ordinal)
+            || lowerText.StartsWith("บทถัดไป", StringComparison.Ordinal)
+            || lowerText.StartsWith("บทต่อไป", StringComparison.Ordinal)
             || lowerText.Contains("下一章", StringComparison.Ordinal);
     }
 
@@ -697,12 +848,25 @@ public static class WebChapterImportService
             && (url.Contains("{n}", StringComparison.OrdinalIgnoreCase) || url.Contains("{0}", StringComparison.OrdinalIgnoreCase));
 
     private static readonly Regex UrlNamedChapterRegex = new(
-        @"(?i)(chapter|chap|ch|ep|episode|ตอนที่)([-_=/\s]*)(\d+)",
+        @"(?i)(chapter|chap|ch|ep|episode|ตอนที่|บทที่|ตอน|บท)([-_=/\s]*)(\d+)",
         RegexOptions.Compiled);
 
     private static readonly Regex UrlTrailingNumberRegex = new(
         @"/(\d+)(/?(?:\.html?)?(?:\?.*)?)$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static string SafeUnescape(string value)
+    {
+        if (string.IsNullOrEmpty(value)) return value;
+        try
+        {
+            return Uri.UnescapeDataString(value);
+        }
+        catch
+        {
+            return value;
+        }
+    }
 
     public static string? TryIncrementUrlChapterNumber(string? url)
     {
@@ -722,7 +886,7 @@ public static class WebChapterImportService
         }
 
         if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)) return null;
-        string pathAndQuery = uri.PathAndQuery;
+        string pathAndQuery = SafeUnescape(uri.PathAndQuery);
 
         var namedMatches = UrlNamedChapterRegex.Matches(pathAndQuery);
         string? newPathAndQuery = null;
@@ -753,13 +917,15 @@ public static class WebChapterImportService
 
         if (newPathAndQuery == null) return null;
         string origin = uri.GetLeftPart(UriPartial.Authority);
-        return origin + newPathAndQuery;
+        return Uri.TryCreate(origin + newPathAndQuery, UriKind.Absolute, out var rebuilt)
+            ? rebuilt.ToString()
+            : origin + newPathAndQuery;
     }
 
     public static int? ExtractUrlChapterNumber(string url)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return null;
-        string pq = uri.PathAndQuery;
+        string pq = SafeUnescape(uri.PathAndQuery);
 
         var named = UrlNamedChapterRegex.Matches(pq);
         if (named.Count > 0 && int.TryParse(named[^1].Groups[3].Value, out int n))
@@ -794,7 +960,7 @@ public static class WebChapterImportService
         RegexOptions.Compiled);
 
     private static readonly Regex ChapterKeywordRegex = new(
-        @"(?i)(?:chapter|chap|ch\.?\s*\d|ep\.?\s*\d|episode|ตอนที่|บทที่|第\s*\d+|/\d+/?(?:\.html?)?$)",
+        @"(?i)(?:chapter|chap|ch\.?\s*\d|ep\.?\s*\d|episode|ตอนที่|บทที่|ตอน\s*\d|บท\s*\d|第\s*\d+|/\d+/?(?:\.html?)?$)",
         RegexOptions.Compiled);
 
     public static IReadOnlyList<(string Url, int? ChapterNumber, string Title)> ExtractChapterLinksFromTocHtml(string pageUrl, string html)
@@ -808,8 +974,14 @@ public static class WebChapterImportService
         string cleanPageUrl = StripFragment(baseUri).ToString();
         string baseHost = NormalizeHost(baseUri.Host);
         var doc = new HtmlParser().ParseDocument(html);
+        foreach (var chrome in doc.QuerySelectorAll(
+            "header, footer, aside, .sidebar, #sidebar, .widget, .related, .related-posts, .recommended, .comments, #comments, .breadcrumb, .breadcrumbs").ToList())
+        {
+            chrome.Remove();
+        }
+
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var results = new List<(string Url, int? ChapterNumber, string Title)>();
+        var results = new List<(string Url, int? ChapterNumber, string Title, string[] Segments)>();
 
         foreach (var anchor in doc.QuerySelectorAll("a[href]"))
         {
@@ -819,7 +991,8 @@ public static class WebChapterImportService
             if (!Uri.TryCreate(resolvedUrl, UriKind.Absolute, out var resolvedUri)) continue;
             if (!string.Equals(NormalizeHost(resolvedUri.Host), baseHost, StringComparison.OrdinalIgnoreCase)) continue;
 
-            string pqLower = resolvedUri.PathAndQuery.ToLowerInvariant();
+            string decodedPq = SafeUnescape(resolvedUri.PathAndQuery);
+            string pqLower = decodedPq.ToLowerInvariant();
             if (pqLower.Contains("/page/", StringComparison.Ordinal)
                 || pqLower.Contains("?page=", StringComparison.Ordinal)
                 || pqLower.Contains("login", StringComparison.Ordinal)
@@ -853,7 +1026,7 @@ public static class WebChapterImportService
 
             bool looksLikeChapter = chapterNum.HasValue
                 || ChapterKeywordRegex.IsMatch(text)
-                || ChapterKeywordRegex.IsMatch(resolvedUri.PathAndQuery);
+                || ChapterKeywordRegex.IsMatch(decodedPq);
 
             if (!looksLikeChapter) continue;
             if (!seen.Add(resolvedUrl)) continue;
@@ -862,10 +1035,44 @@ public static class WebChapterImportService
                 ? (chapterNum.HasValue ? $"ตอนที่ {chapterNum.Value}" : resolvedUri.AbsolutePath)
                 : text;
 
-            results.Add((resolvedUrl, chapterNum, title));
+            results.Add((resolvedUrl, chapterNum, title, GetDecodedSegments(resolvedUri)));
         }
 
-        return results;
+        string[] prefixSegments = GetDecodedSegments(baseUri);
+        if (prefixSegments.Length > 0 && ExtractUrlChapterNumber(pageUrl).HasValue)
+        {
+            prefixSegments = prefixSegments[..^1];
+        }
+
+        if (prefixSegments.Length >= 1)
+        {
+            var sameStory = results
+                .Where(r => HasPathPrefix(r.Segments, prefixSegments))
+                .ToList();
+            if (sameStory.Count >= 2)
+            {
+                return sameStory.Select(r => (r.Url, r.ChapterNumber, r.Title)).ToList();
+            }
+        }
+
+        return results.Select(r => (r.Url, r.ChapterNumber, r.Title)).ToList();
+    }
+
+    private static string[] GetDecodedSegments(Uri uri)
+        => SafeUnescape(uri.AbsolutePath)
+            .Split('/', StringSplitOptions.RemoveEmptyEntries);
+
+    private static bool HasPathPrefix(string[] candidate, string[] prefix)
+    {
+        if (candidate.Length < prefix.Length) return false;
+        for (int i = 0; i < prefix.Length; i++)
+        {
+            if (!string.Equals(candidate[i], prefix[i], StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static string NormalizeHost(string host)

@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -44,6 +46,7 @@ public sealed class WebView2Host : NativeControlHost
     private CoreWebView2Controller? _controller;
     private string? _tempUserDataDir;
     private bool _isInitializing;
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<string?>> _pendingFetches = new(StringComparer.Ordinal);
 
     public CoreWebView2? CoreWebView2 => _controller?.CoreWebView2;
     public event Action? CoreWebView2Ready;
@@ -56,9 +59,28 @@ public sealed class WebView2Host : NativeControlHost
 
     protected override void DestroyNativeControlCore(IPlatformHandle control)
     {
+        foreach (string key in _pendingFetches.Keys)
+        {
+            if (_pendingFetches.TryRemove(key, out var pending))
+            {
+                pending.TrySetResult(null);
+            }
+        }
+
         if (_controller != null)
         {
-            _controller.Close();
+            try
+            {
+                if (_controller.CoreWebView2 != null)
+                {
+                    _controller.CoreWebView2.WebMessageReceived -= OnWebMessageReceived;
+                }
+                _controller.Close();
+            }
+            catch
+            {
+                // ข้ามกรณี WebView2 ถูกปิดไปแล้วระหว่างปิดหน้าต่าง
+            }
             _controller = null;
         }
 
@@ -108,6 +130,8 @@ public sealed class WebView2Host : NativeControlHost
             }
 
             _controller = controller;
+            controller.CoreWebView2.Settings.IsWebMessageEnabled = true;
+            controller.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
             await controller.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(UnlockCopyProtectionScript);
             UpdateBounds(Bounds.Size);
             _controller.IsVisible = true;
@@ -125,9 +149,9 @@ public sealed class WebView2Host : NativeControlHost
         }
     }
 
-    public void Navigate(string url)
+    public bool Navigate(string url)
     {
-        if (_controller?.CoreWebView2 == null || string.IsNullOrWhiteSpace(url)) return;
+        if (_controller?.CoreWebView2 == null || string.IsNullOrWhiteSpace(url)) return false;
 
         string target = url.Trim();
         if (!target.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
@@ -140,8 +164,11 @@ public sealed class WebView2Host : NativeControlHost
             (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) &&
             !WebChapterImportService.IsBlockedUri(uri))
         {
-            _controller.CoreWebView2.Navigate(uri.ToString());
+            _controller.CoreWebView2.Navigate(uri.AbsoluteUri);
+            return true;
         }
+
+        return false;
     }
 
     public async Task UnlockCopyProtectionAsync()
@@ -168,12 +195,36 @@ public sealed class WebView2Host : NativeControlHost
         return JsonSerializer.Deserialize<string>(json) ?? string.Empty;
     }
 
-    public async Task<string?> FetchHtmlViaBrowserSessionAsync(string url)
+    private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(e.WebMessageAsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return;
+            if (!doc.RootElement.TryGetProperty("__ntFetchId", out var idProp) || idProp.ValueKind != JsonValueKind.String) return;
+
+            string? fetchId = idProp.GetString();
+            if (string.IsNullOrEmpty(fetchId) || !_pendingFetches.TryRemove(fetchId, out var tcs)) return;
+
+            string? html = doc.RootElement.TryGetProperty("html", out var htmlProp) && htmlProp.ValueKind == JsonValueKind.String
+                ? htmlProp.GetString()
+                : null;
+            tcs.TrySetResult(html);
+        }
+        catch
+        {
+            // ข้ามข้อความจากเว็บอื่นที่ไม่ใช่รูปแบบของโปรแกรม
+        }
+    }
+
+    public async Task<string?> FetchHtmlViaBrowserSessionAsync(string url, CancellationToken cancellationToken = default)
     {
         if (_controller?.CoreWebView2 == null || string.IsNullOrWhiteSpace(url))
         {
             return null;
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var targetUri) ||
             (targetUri.Scheme != Uri.UriSchemeHttp && targetUri.Scheme != Uri.UriSchemeHttps) ||
@@ -189,15 +240,43 @@ public sealed class WebView2Host : NativeControlHost
             return null;
         }
 
-        string escapedUrl = JsonSerializer.Serialize(targetUri.ToString());
-        string script = $"(async () => {{ try {{ const r = await fetch({escapedUrl}, {{ credentials: 'include' }}); if (!r.ok) return null; return await r.text(); }} catch {{ return null; }} }})()";
-        string json = await _controller.CoreWebView2.ExecuteScriptAsync(script);
-        if (string.IsNullOrWhiteSpace(json) || json == "null")
+        // CoreWebView2.ExecuteScriptAsync ไม่ await JS Promise — ใช้ WebMessageReceived รับผลลัพธ์จาก fetch แทน
+        string fetchId = Guid.NewGuid().ToString("N");
+        var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingFetches[fetchId] = tcs;
+
+        try
+        {
+            string escapedId = JsonSerializer.Serialize(fetchId);
+            string escapedUrl = JsonSerializer.Serialize(targetUri.AbsoluteUri);
+            string script = $@"(() => {{
+                const __ntId = {escapedId};
+                (async () => {{
+                    try {{
+                        const r = await fetch({escapedUrl}, {{ credentials: 'include' }});
+                        const html = r.ok ? await r.text() : null;
+                        window.chrome.webview.postMessage({{ __ntFetchId: __ntId, html }});
+                    }} catch {{
+                        try {{ window.chrome.webview.postMessage({{ __ntFetchId: __ntId, html: null }}); }} catch {{}}
+                    }}
+                }})();
+            }})()";
+
+            await _controller.CoreWebView2.ExecuteScriptAsync(script);
+            return await tcs.Task.WaitAsync(TimeSpan.FromSeconds(15), cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
         {
             return null;
         }
-
-        return JsonSerializer.Deserialize<string>(json);
+        finally
+        {
+            _pendingFetches.TryRemove(fetchId, out _);
+        }
     }
 
     private void UpdateBounds(Size dipSize)
