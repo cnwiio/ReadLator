@@ -557,6 +557,162 @@ public class NewFeaturesTests : IDisposable
         Assert.Equal("คำแปลสอง", dbChapters[1].TranslatedText);
     }
 
+    [Fact]
+    public void MobileExportService_BuildMobileHtml_IncludesFontSwitcher_LargeFontRange_CtrlScroll_AndEmbeddedCustomFont()
+    {
+        string fontsAssetDir = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "NovelTranslator.App", "Assets", "Fonts"));
+        string tahomaTtf = Path.Combine(fontsAssetDir, "tahoma.ttf");
+        Assert.True(File.Exists(tahomaTtf));
+
+        string tempFontsDir = Path.Combine(Path.GetTempPath(), $"nt_expfonts_{Path.GetRandomFileName()}");
+        try
+        {
+            CustomFontService.InstallFontFile(tahomaTtf, tempFontsDir);
+
+            var story = new Story { Id = 42, Title = "Export Font Test" };
+            var chapters = new[]
+            {
+                new Chapter
+                {
+                    StoryId = 42,
+                    Ordinal = 1,
+                    Title = "ตอนที่ 1",
+                    OriginalText = "Hello",
+                    TranslatedText = "สวัสดีโลกนิยาย",
+                    Status = ChapterStatus.Translated
+                }
+            };
+
+            string html = MobileExportService.BuildMobileHtml(
+                story,
+                chapters,
+                ExportContentMode.TranslatedOnly,
+                allStories: null,
+                preferredFontFamily: "Tahoma",
+                customFonts: null,
+                customFontsDirectory: tempFontsDir);
+
+            Assert.Contains("id=\"fontSelect\"", html);
+            Assert.Contains("Sarabun", html);
+            Assert.Contains("Noto Serif Thai", html);
+            Assert.Contains("Prompt", html);
+            Assert.Contains("data:font/ttf;base64,", html);
+            Assert.Contains("const MAX_SIZE = 64;", html);
+            Assert.Contains("const MIN_SIZE = 12;", html);
+            Assert.Contains("e.ctrlKey", html);
+            Assert.Contains("DEFAULT_FONT_KEY = 'custom_0'", html);
+        }
+        finally
+        {
+            if (Directory.Exists(tempFontsDir)) Directory.Delete(tempFontsDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LocalWifiServer_ServesUploadedCustomFont_AndRejectsInvalidFontPath()
+    {
+        string fontsAssetDir = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "NovelTranslator.App", "Assets", "Fonts"));
+        string tahomaTtf = Path.Combine(fontsAssetDir, "tahoma.ttf");
+        Assert.True(File.Exists(tahomaTtf));
+
+        string tempFontsDir = Path.Combine(Path.GetTempPath(), $"nt_wififonts_{Path.GetRandomFileName()}");
+        try
+        {
+            CustomFontService.InstallFontFile(tahomaTtf, tempFontsDir);
+
+            var story = new Story { Title = "Wi-Fi Font Story", SourceLang = "English", TargetLang = "Thai" };
+            story.Id = await _repository.InsertStoryAsync(story);
+            await _repository.InsertChapterAsync(new Chapter
+            {
+                StoryId = story.Id,
+                Ordinal = 1,
+                Title = "ตอนที่ 1",
+                OriginalText = "Source",
+                TranslatedText = "เนื้อหา",
+                Status = ChapterStatus.Translated
+            });
+
+            using var server = new LocalWifiServer(
+                _repository,
+                () => story.Id,
+                preferredPort: 0,
+                getPreferredFontFamily: () => "Tahoma",
+                customFontsDirectory: tempFontsDir);
+            server.Start();
+
+            using var http = new System.Net.Http.HttpClient();
+            string html = await http.GetStringAsync(server.LocalUrl);
+            Assert.Contains("id=\"fontSelect\"", html);
+            Assert.Contains("src: url('/fonts/0')", html);
+
+            using var fontResp = await http.GetAsync($"{server.LocalUrl}fonts/0");
+            Assert.Equal(System.Net.HttpStatusCode.OK, fontResp.StatusCode);
+            Assert.Equal("font/ttf", fontResp.Content.Headers.ContentType?.MediaType);
+            byte[] downloaded = await fontResp.Content.ReadAsByteArrayAsync();
+            Assert.True(downloaded.Length > 1000);
+
+            using var missingResp = await http.GetAsync($"{server.LocalUrl}fonts/99");
+            Assert.Equal(System.Net.HttpStatusCode.NotFound, missingResp.StatusCode);
+
+            using var nonNumericResp = await http.GetAsync($"{server.LocalUrl}fonts/abc");
+            Assert.Equal(System.Net.HttpStatusCode.NotFound, nonNumericResp.StatusCode);
+
+            using var traversalResp = await http.GetAsync($"{server.LocalUrl}fonts/..%2F..");
+            Assert.Equal(System.Net.HttpStatusCode.NotFound, traversalResp.StatusCode);
+
+            server.Stop();
+        }
+        finally
+        {
+            if (Directory.Exists(tempFontsDir)) Directory.Delete(tempFontsDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MainViewModel_FontSizeRangeUpTo96_AndAddSelectedToGlossaryCommand()
+    {
+        var story = new Story { Title = "Hotkey Story" };
+        story.Id = await _repository.InsertStoryAsync(story);
+
+        var vm = new MainViewModel(new AppSettings { EditorFontSize = 94, EnableAutoGlossaryScan = false }, _database, deferInitialLoad: true);
+        vm.Stories.Add(story);
+        vm.SelectedStory = story;
+
+        vm.IncreaseFontSize();
+        Assert.Equal(96, vm.EditorFontSize);
+        vm.IncreaseFontSize();
+        Assert.Equal(96, vm.EditorFontSize);
+        Assert.Equal(Math.Round(96 * 1.6), vm.EditorLineHeight);
+        Assert.Equal(Math.Round(96 * 1.75), vm.ReadingLineHeight);
+
+        vm.EditorFontSize = 14;
+        vm.DecreaseFontSize();
+        Assert.Equal(12, vm.EditorFontSize);
+        vm.DecreaseFontSize();
+        Assert.Equal(12, vm.EditorFontSize);
+
+        bool customHandlerCalled = false;
+        vm.RequestAddSelectedOrOpenGlossary = () =>
+        {
+            customHandlerCalled = true;
+            return Task.CompletedTask;
+        };
+        await vm.AddSelectedToGlossaryAsync();
+        Assert.True(customHandlerCalled);
+
+        bool openGlossaryFallbackCalled = false;
+        vm.RequestAddSelectedOrOpenGlossary = null;
+        vm.RequestOpenGlossary = _ =>
+        {
+            openGlossaryFallbackCalled = true;
+            return Task.CompletedTask;
+        };
+        await vm.AddSelectedToGlossaryAsync();
+        Assert.True(openGlossaryFallbackCalled);
+    }
+
     private sealed class GatedQueueLlmClient : ILlmClient
     {
         private readonly Queue<Func<CancellationToken, Task<string>>> _handlers;

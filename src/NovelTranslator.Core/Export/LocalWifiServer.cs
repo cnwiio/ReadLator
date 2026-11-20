@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -10,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using NovelTranslator.Core.Data;
 using NovelTranslator.Core.Models;
+using NovelTranslator.Core.Settings;
 
 namespace NovelTranslator.Core.Export;
 
@@ -20,6 +22,8 @@ public sealed class LocalWifiServer : IDisposable
 {
     private readonly NovelRepository _repository;
     private readonly Func<long?>? _getPreferredStoryId;
+    private readonly Func<string?>? _getPreferredFontFamily;
+    private readonly string? _customFontsDirectory;
     private readonly int _preferredPort;
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
@@ -29,11 +33,18 @@ public sealed class LocalWifiServer : IDisposable
     public string LanUrl => $"http://{GetLocalLanIp()}:{Port}/";
     public string LocalUrl => $"http://127.0.0.1:{Port}/";
 
-    public LocalWifiServer(NovelRepository repository, Func<long?>? getPreferredStoryId = null, int preferredPort = 8765)
+    public LocalWifiServer(
+        NovelRepository repository,
+        Func<long?>? getPreferredStoryId = null,
+        int preferredPort = 8765,
+        Func<string?>? getPreferredFontFamily = null,
+        string? customFontsDirectory = null)
     {
         _repository = repository;
         _getPreferredStoryId = getPreferredStoryId;
         _preferredPort = preferredPort;
+        _getPreferredFontFamily = getPreferredFontFamily;
+        _customFontsDirectory = customFontsDirectory;
     }
 
     public void Start()
@@ -128,6 +139,12 @@ public sealed class LocalWifiServer : IDisposable
                     return;
                 }
 
+                if (path.StartsWith("/fonts/", StringComparison.Ordinal))
+                {
+                    await HandleFontRequestAsync(stream, path["/fonts/".Length..], ct);
+                    return;
+                }
+
                 if (!string.Equals(path, "/", StringComparison.Ordinal))
                 {
                     await WriteResponseAsync(stream, "404 Not Found", "text/plain", Array.Empty<byte>(), ct);
@@ -160,7 +177,32 @@ public sealed class LocalWifiServer : IDisposable
                     ExportContentMode mode = string.Equals(modeParam, "bilingual", StringComparison.OrdinalIgnoreCase)
                         ? ExportContentMode.Bilingual
                         : ExportContentMode.TranslatedOnly;
-                    html = MobileExportService.BuildMobileHtml(activeStory, chapters, mode, stories);
+                    var installedFonts = CustomFontService.GetCustomFonts(_customFontsDirectory);
+                    var customFontOptions = new List<WebReaderFontOption>(installedFonts.Count);
+                    for (int i = 0; i < installedFonts.Count; i++)
+                    {
+                        var info = installedFonts[i];
+                        string? fontFile = MobileExportService.SelectPrimaryFontFile(info.FilePaths);
+                        if (string.IsNullOrWhiteSpace(fontFile)) continue;
+                        bool isOtf = Path.GetExtension(fontFile).Equals(".otf", StringComparison.OrdinalIgnoreCase);
+                        string fmt = isOtf ? "opentype" : "truetype";
+                        string cssName = $"NTWifiFont_{i}";
+                        string faceCss = $"@font-face {{ font-family: '{cssName}'; src: url('/fonts/{i}') format('{fmt}'); font-display: swap; }}";
+                        customFontOptions.Add(new WebReaderFontOption(
+                            $"custom_{i}",
+                            $"{info.FamilyName} (ฟอนต์ของคุณ)",
+                            $"\"{cssName}\", -apple-system, BlinkMacSystemFont, \"Leelawadee UI\", sans-serif",
+                            faceCss));
+                    }
+
+                    html = MobileExportService.BuildMobileHtml(
+                        activeStory,
+                        chapters,
+                        mode,
+                        stories,
+                        preferredFontFamily: _getPreferredFontFamily?.Invoke(),
+                        customFonts: customFontOptions,
+                        customFontsDirectory: _customFontsDirectory);
                 }
 
                 byte[] body = Encoding.UTF8.GetBytes(html);
@@ -171,6 +213,35 @@ public sealed class LocalWifiServer : IDisposable
                 // ข้ามกรณีไคลเอนต์ตัดการเชื่อมต่อก่อนส่งจบ
             }
         }
+    }
+
+    private async Task HandleFontRequestAsync(NetworkStream stream, string indexSegment, CancellationToken ct)
+    {
+        if (!int.TryParse(indexSegment, NumberStyles.None, CultureInfo.InvariantCulture, out int fontIdx))
+        {
+            await WriteResponseAsync(stream, "404 Not Found", "text/plain", Array.Empty<byte>(), ct);
+            return;
+        }
+
+        var installedFonts = CustomFontService.GetCustomFonts(_customFontsDirectory);
+        if (fontIdx < 0 || fontIdx >= installedFonts.Count)
+        {
+            await WriteResponseAsync(stream, "404 Not Found", "text/plain", Array.Empty<byte>(), ct);
+            return;
+        }
+
+        string? fontFile = MobileExportService.SelectPrimaryFontFile(installedFonts[fontIdx].FilePaths);
+        if (string.IsNullOrWhiteSpace(fontFile) || !File.Exists(fontFile))
+        {
+            await WriteResponseAsync(stream, "404 Not Found", "text/plain", Array.Empty<byte>(), ct);
+            return;
+        }
+
+        byte[] fontBytes = await File.ReadAllBytesAsync(fontFile, ct);
+        string contentType = Path.GetExtension(fontFile).Equals(".otf", StringComparison.OrdinalIgnoreCase)
+            ? "font/otf"
+            : "font/ttf";
+        await WriteResponseAsync(stream, "200 OK", contentType, fontBytes, ct, cacheControl: "public, max-age=3600");
     }
 
     private static (long? StoryId, string? Mode) ParseQuery(string rawTarget)
@@ -202,13 +273,19 @@ public sealed class LocalWifiServer : IDisposable
         return (storyId, mode);
     }
 
-    private static async Task WriteResponseAsync(NetworkStream stream, string status, string contentType, byte[] body, CancellationToken ct)
+    private static async Task WriteResponseAsync(
+        NetworkStream stream,
+        string status,
+        string contentType,
+        byte[] body,
+        CancellationToken ct,
+        string cacheControl = "no-store")
     {
         string headers =
             $"HTTP/1.1 {status}\r\n" +
             $"Content-Type: {contentType}\r\n" +
             $"Content-Length: {body.Length}\r\n" +
-            "Cache-Control: no-store\r\n" +
+            $"Cache-Control: {cacheControl}\r\n" +
             "Connection: close\r\n\r\n";
 
         byte[] headerBytes = Encoding.ASCII.GetBytes(headers);

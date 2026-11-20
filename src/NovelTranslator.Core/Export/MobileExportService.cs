@@ -9,6 +9,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading.Tasks;
 using NovelTranslator.Core.Models;
+using NovelTranslator.Core.Settings;
 
 namespace NovelTranslator.Core.Export;
 
@@ -18,13 +19,106 @@ public enum ExportContentMode
     Bilingual
 }
 
+public sealed record WebReaderFontOption(string Key, string Label, string CssFamily, string? FontFaceCss = null);
+
 public static class MobileExportService
 {
+    public const int MinWebFontSize = 12;
+    public const int MaxWebFontSize = 64;
+    // shortcut: skip base64 embedding fonts larger than 15 MB to avoid oversized HTML exports, upgrade if subsetting is added
+    private const long MaxEmbeddedFontBytes = 15L * 1024 * 1024;
+
+    internal static string? SelectPrimaryFontFile(IReadOnlyList<string> filePaths)
+    {
+        if (filePaths == null || filePaths.Count == 0) return null;
+        return filePaths
+            .FirstOrDefault(p => Path.GetFileNameWithoutExtension(p)
+                .Contains("Regular", StringComparison.OrdinalIgnoreCase))
+            ?? filePaths
+                .OrderBy(p => Path.GetFileName(p).Length)
+                .ThenBy(p => p, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault();
+    }
+
+    private static string EscapeForInlineScriptJson(string json)
+        => json
+            .Replace("<", "\\u003c", StringComparison.Ordinal)
+            .Replace(">", "\\u003e", StringComparison.Ordinal)
+            .Replace("\u2028", "\\u2028", StringComparison.Ordinal)
+            .Replace("\u2029", "\\u2029", StringComparison.Ordinal);
+
+    private static List<WebReaderFontOption> BuildFontOptions(
+        IReadOnlyList<Story>? allStories,
+        string? preferredFontFamily,
+        IReadOnlyList<WebReaderFontOption>? customFonts,
+        string? customFontsDirectory)
+    {
+        var fontOptions = new List<WebReaderFontOption>();
+        if (customFonts != null)
+        {
+            fontOptions.AddRange(customFonts);
+        }
+        else if (allStories == null && !string.IsNullOrWhiteSpace(preferredFontFamily))
+        {
+            var customMatch = CustomFontService.GetCustomFonts(customFontsDirectory)
+                .FirstOrDefault(f => string.Equals(f.FamilyName, preferredFontFamily.Trim(), StringComparison.OrdinalIgnoreCase));
+            string? fontFile = customMatch != null ? SelectPrimaryFontFile(customMatch.FilePaths) : null;
+            if (!string.IsNullOrWhiteSpace(fontFile) && File.Exists(fontFile))
+            {
+                var fi = new FileInfo(fontFile);
+                if (fi.Length > 0 && fi.Length <= MaxEmbeddedFontBytes)
+                {
+                    bool isOtf = Path.GetExtension(fontFile).Equals(".otf", StringComparison.OrdinalIgnoreCase);
+                    string mime = isOtf ? "font/otf" : "font/ttf";
+                    string fmt = isOtf ? "opentype" : "truetype";
+                    string base64 = Convert.ToBase64String(File.ReadAllBytes(fontFile));
+                    const string cssName = "NTCustom_0";
+                    string faceCss = $"@font-face {{ font-family: '{cssName}'; src: url('data:{mime};base64,{base64}') format('{fmt}'); font-display: swap; }}";
+                    fontOptions.Add(new WebReaderFontOption(
+                        "custom_0",
+                        $"{customMatch!.FamilyName} (ฟอนต์ของคุณ)",
+                        $"\"{cssName}\", -apple-system, BlinkMacSystemFont, \"Leelawadee UI\", sans-serif",
+                        faceCss));
+                }
+            }
+        }
+
+        fontOptions.AddRange(new[]
+        {
+            new WebReaderFontOption("system", "ฟอนต์ระบบ (Sans)", "-apple-system, BlinkMacSystemFont, \"Sarabun\", \"Leelawadee UI\", \"Tahoma\", sans-serif"),
+            new WebReaderFontOption("sarabun", "Sarabun", "\"Sarabun\", \"TH Sarabun New\", \"Leelawadee UI\", sans-serif"),
+            new WebReaderFontOption("noto-serif", "Noto Serif Thai", "\"Noto Serif Thai\", \"Angsana New\", Georgia, serif"),
+            new WebReaderFontOption("prompt", "Prompt", "\"Prompt\", \"Leelawadee UI\", \"Segoe UI\", sans-serif"),
+            new WebReaderFontOption("ibm-plex", "IBM Plex Sans Thai", "\"IBM Plex Sans Thai\", \"Tahoma\", sans-serif"),
+            new WebReaderFontOption("mono", "Mono", "\"Cascadia Mono\", Consolas, ui-monospace, monospace")
+        });
+
+        return fontOptions;
+    }
+
+    private static string ResolveDefaultFontKey(List<WebReaderFontOption> fontOptions, string? preferredFontFamily)
+    {
+        if (string.IsNullOrWhiteSpace(preferredFontFamily)) return "system";
+
+        string trimmed = preferredFontFamily.Trim();
+        var customMatch = fontOptions.FirstOrDefault(f =>
+            f.Key.StartsWith("custom", StringComparison.Ordinal) &&
+            (string.Equals(f.Label, trimmed, StringComparison.OrdinalIgnoreCase) ||
+             f.Label.StartsWith(trimmed + " (", StringComparison.OrdinalIgnoreCase)));
+        if (customMatch != null) return customMatch.Key;
+        if (trimmed.Contains("Sarabun", StringComparison.OrdinalIgnoreCase)) return "sarabun";
+        if (trimmed.Contains("Consolas", StringComparison.OrdinalIgnoreCase) || trimmed.Contains("Mono", StringComparison.OrdinalIgnoreCase)) return "mono";
+        return "system";
+    }
+
     public static string BuildMobileHtml(
         Story story,
         IEnumerable<Chapter> chapters,
         ExportContentMode contentMode,
-        IReadOnlyList<Story>? allStories = null)
+        IReadOnlyList<Story>? allStories = null,
+        string? preferredFontFamily = null,
+        IReadOnlyList<WebReaderFontOption>? customFonts = null,
+        string? customFontsDirectory = null)
     {
         var orderedChapters = chapters
             .OrderBy(c => c.Ordinal)
@@ -42,11 +136,15 @@ public static class MobileExportService
         {
             Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         };
-        string chaptersJson = JsonSerializer.Serialize(chapterDtos, jsonOptions)
-            .Replace("<", "\\u003c", StringComparison.Ordinal)
-            .Replace(">", "\\u003e", StringComparison.Ordinal)
-            .Replace("\u2028", "\\u2028", StringComparison.Ordinal)
-            .Replace("\u2029", "\\u2029", StringComparison.Ordinal);
+        string chaptersJson = EscapeForInlineScriptJson(JsonSerializer.Serialize(chapterDtos, jsonOptions));
+
+        var fontOptions = BuildFontOptions(allStories, preferredFontFamily, customFonts, customFontsDirectory);
+        string defaultFontKey = ResolveDefaultFontKey(fontOptions, preferredFontFamily);
+        string fontsJson = EscapeForInlineScriptJson(
+            JsonSerializer.Serialize(fontOptions.Select(f => new { key = f.Key, label = f.Label, css = f.CssFamily }), jsonOptions));
+        string customFontFaceCss = string.Join(
+            "\n  ",
+            fontOptions.Where(f => !string.IsNullOrWhiteSpace(f.FontFaceCss)).Select(f => f.FontFaceCss!));
 
         string storyTitleHtml = WebUtility.HtmlEncode(story.Title);
         bool hasMultiStories = allStories != null && allStories.Count > 1;
@@ -84,40 +182,54 @@ public static class MobileExportService
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-<title>{{storyTitleHtml}} — Mobile Reader</title>
+<title>{{storyTitleHtml}} — Reader</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600&family=Noto+Serif+Thai:wght@400;500;600&family=Prompt:wght@400;500;600&family=Sarabun:wght@400;500;600&display=swap" />
 <style>
+  {{customFontFaceCss}}
   :root {
-    --bg: #FAF9F5;
+    --bg: #FAF9F6;
     --card: #FFFFFF;
-    --text: #1C1917;
-    --muted: #6B6560;
-    --border: #E7E5E0;
+    --surface: #F2F0EC;
+    --text: #1C1B18;
+    --secondary: #524F49;
+    --muted: #78736A;
+    --border: rgba(28, 27, 24, 0.10);
     --accent: #2563EB;
+    --accent-soft: rgba(37, 99, 235, 0.10);
+    --reader-font: -apple-system, BlinkMacSystemFont, "Sarabun", "Leelawadee UI", "Tahoma", sans-serif;
   }
   body.theme-dark {
     --bg: #141416;
-    --card: #1D1D20;
-    --text: #E5E5E7;
-    --muted: #9A9AA1;
-    --border: #2C2C32;
+    --card: #1C1C1F;
+    --surface: #242428;
+    --text: #E6E6E8;
+    --secondary: #A9A9B0;
+    --muted: #7E7E87;
+    --border: rgba(230, 230, 232, 0.10);
     --accent: #60A5FA;
+    --accent-soft: rgba(96, 165, 250, 0.14);
   }
   body.theme-sepia {
-    --bg: #F4ECD8;
+    --bg: #F3EBD8;
     --card: #FAF4E6;
-    --text: #3E3224;
-    --muted: #7C6A55;
-    --border: #E2D5BA;
+    --surface: #EAE0CA;
+    --text: #3B3022;
+    --secondary: #685845;
+    --muted: #84725D;
+    --border: rgba(59, 48, 34, 0.12);
     --accent: #9A5B25;
+    --accent-soft: rgba(154, 91, 37, 0.12);
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
     background: var(--bg);
     color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Sarabun", "Leelawadee UI", "Tahoma", sans-serif;
+    font-family: var(--reader-font);
     line-height: 1.85;
-    transition: background-color 0.2s, color 0.2s;
+    transition: background-color 0.18s ease-out, color 0.18s ease-out;
   }
   body.hide-orig .orig-p { display: none; }
   .topbar {
@@ -126,7 +238,7 @@ public static class MobileExportService
     z-index: 20;
     background: var(--card);
     border-bottom: 1px solid var(--border);
-    padding: 10px 14px;
+    padding: 8px 16px;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -139,7 +251,7 @@ public static class MobileExportService
     flex-wrap: wrap;
   }
   .story-title {
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 600;
     margin: 0;
     overflow: hidden;
@@ -149,7 +261,7 @@ public static class MobileExportService
   .ctrl-group {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     flex-wrap: wrap;
   }
   .ctrl-btn, .ctrl-select {
@@ -157,38 +269,108 @@ public static class MobileExportService
     color: var(--text);
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 6px 10px;
+    padding: 0 12px;
     font-size: 13px;
+    font-family: inherit;
     text-decoration: none;
     cursor: pointer;
-    min-height: 34px;
+    height: 32px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: background-color 0.14s ease-out, border-color 0.14s ease-out, color 0.14s ease-out;
   }
-  .ctrl-select { max-width: 100%; flex: 1; min-width: 140px; }
-  .ctrl-btn.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .ctrl-btn:hover:not(:disabled), .ctrl-select:hover {
+    background: var(--surface);
+  }
+  .ctrl-btn:focus-visible, .ctrl-select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .ctrl-select {
+    max-width: 100%;
+    flex: 1;
+    min-width: 144px;
+    justify-content: flex-start;
+    padding: 0 8px;
+  }
+  .font-select {
+    flex: 0 1 168px;
+    min-width: 132px;
+  }
+  .stepper, .seg-group {
+    display: inline-flex;
+    align-items: center;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+    height: 32px;
+  }
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--secondary);
+    border-radius: 6px;
+    padding: 0 8px;
+    height: 26px;
+    font-size: 12px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background-color 0.14s ease-out, color 0.14s ease-out;
+  }
+  .seg-btn:hover:not(:disabled) {
+    color: var(--text);
+  }
+  .seg-btn.active {
+    background: var(--card);
+    color: var(--accent);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+  .seg-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .size-readout {
+    min-width: 44px;
+    text-align: center;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--secondary);
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+  }
+  .ctrl-btn.active { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); font-weight: 500; }
   .reader-wrap {
     max-width: 740px;
     margin: 0 auto;
-    padding: 20px 18px 64px;
+    padding: 24px 20px 64px;
   }
   .chapter-heading {
     font-size: 1.35em;
-    font-weight: 700;
-    margin: 8px 0 22px;
+    font-weight: 600;
+    margin: 8px 0 24px;
     line-height: 1.4;
   }
-  .chapter-body { font-size: 18px; }
-  .pair { margin-bottom: 18px; }
+  .chapter-body {
+    font-size: 18px;
+    line-height: 1.88;
+    font-family: var(--reader-font);
+  }
+  .pair { margin-bottom: 16px; }
   .trans-p { margin: 0 0 16px; }
   .pair .trans-p { margin-bottom: 0; }
   .orig-p {
-    margin: 0 0 6px;
+    margin: 0 0 4px;
     color: var(--muted);
     font-size: 0.86em;
     line-height: 1.6;
   }
   .untranslated-note {
     color: var(--muted);
-    font-style: italic;
     margin: 0 0 12px;
     font-size: 0.9em;
   }
@@ -197,14 +379,18 @@ public static class MobileExportService
     justify-content: space-between;
     gap: 12px;
     margin-top: 32px;
-    padding-top: 18px;
+    padding-top: 20px;
     border-top: 1px solid var(--border);
   }
   .nav-bar .ctrl-btn {
     flex: 1;
-    text-align: center;
-    padding: 10px 12px;
+    height: 40px;
     font-weight: 500;
+  }
+  .nav-icon {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
   }
   .ctrl-btn:disabled { opacity: 0.4; cursor: default; }
   .empty-state {
@@ -219,15 +405,21 @@ public static class MobileExportService
     <div class="topbar-row">
       {{(hasMultiStories ? storySelectorHtml : $"<h1 class=\"story-title\">{storyTitleHtml}</h1>")}}
       <div class="ctrl-group">
-        <button class="ctrl-btn" onclick="changeFontSize(-2)" aria-label="ลดขนาดตัวอักษร">A-</button>
-        <button class="ctrl-btn" onclick="changeFontSize(2)" aria-label="เพิ่มขนาดตัวอักษร">A+</button>
-        <button id="tLight" class="ctrl-btn" onclick="setTheme('light')">สว่าง</button>
-        <button id="tSepia" class="ctrl-btn" onclick="setTheme('sepia')">ถนอมตา</button>
-        <button id="tDark" class="ctrl-btn" onclick="setTheme('dark')">มืด</button>
+        <div class="stepper" role="group" aria-label="ปรับขนาดตัวอักษร">
+          <button id="btnSizeDec" class="seg-btn" onclick="changeFontSize(-2)" aria-label="ลดขนาดตัวอักษร">A-</button>
+          <span id="sizeLabel" class="size-readout">18px</span>
+          <button id="btnSizeInc" class="seg-btn" onclick="changeFontSize(2)" aria-label="เพิ่มขนาดตัวอักษร">A+</button>
+        </div>
+        <div class="seg-group" role="group" aria-label="เลือกโหมดสี">
+          <button id="tLight" class="seg-btn" onclick="setTheme('light')">สว่าง</button>
+          <button id="tSepia" class="seg-btn" onclick="setTheme('sepia')">ถนอมตา</button>
+          <button id="tDark" class="seg-btn" onclick="setTheme('dark')">มืด</button>
+        </div>
       </div>
     </div>
     <div class="topbar-row">
       <select id="chapterSelect" class="ctrl-select" onchange="goToChapter(parseInt(this.value, 10))" aria-label="เลือกตอน"></select>
+      <select id="fontSelect" class="ctrl-select font-select" onchange="setFont(this.value)" aria-label="เลือกแบบอักษร"></select>
       <div class="ctrl-group">
         {{modeToggleHtml}}
         {{wifiBilingualLink}}
@@ -239,16 +431,27 @@ public static class MobileExportService
     <h2 id="chapterTitle" class="chapter-heading"></h2>
     <article id="chapterBody" class="chapter-body">{{initialContent}}</article>
     <nav class="nav-bar">
-      <button id="prevBtn" class="ctrl-btn" onclick="prevChapter()">← ตอนก่อนหน้า</button>
-      <button id="nextBtn" class="ctrl-btn" onclick="nextChapter()">ตอนถัดไป →</button>
+      <button id="prevBtn" class="ctrl-btn" onclick="prevChapter()">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+        <span>ตอนก่อนหน้า</span>
+      </button>
+      <button id="nextBtn" class="ctrl-btn" onclick="nextChapter()">
+        <span>ตอนถัดไป</span>
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+      </button>
     </nav>
   </main>
 
 <script>
 const CHAPTERS = {{chaptersJson}};
+const FONT_OPTIONS = {{fontsJson}};
+const DEFAULT_FONT_KEY = '{{defaultFontKey}}';
 const STORY_KEY = 'nt_reader_ch_{{story.Id}}';
 const THEME_KEY = 'nt_reader_theme';
 const SIZE_KEY = 'nt_reader_size';
+const FONT_KEY = 'nt_reader_font';
+const MIN_SIZE = {{MinWebFontSize}};
+const MAX_SIZE = {{MaxWebFontSize}};
 const MODE_PARAM = '{{(contentMode == ExportContentMode.Bilingual ? "bilingual" : "translated")}}';
 let currentIdx = 0;
 let fontSize = 18;
@@ -256,9 +459,23 @@ let fontSize = 18;
 function init() {
   const savedTheme = localStorage.getItem(THEME_KEY) || 'light';
   setTheme(savedTheme);
+
+  const fontSelect = document.getElementById('fontSelect');
+  FONT_OPTIONS.forEach(opt => {
+    const el = document.createElement('option');
+    el.value = opt.key;
+    el.textContent = opt.label;
+    fontSelect.appendChild(el);
+  });
+  const savedFont = localStorage.getItem(FONT_KEY);
+  const initialFont = FONT_OPTIONS.some(f => f.key === savedFont) ? savedFont : DEFAULT_FONT_KEY;
+  setFont(initialFont);
+
   const savedSize = parseInt(localStorage.getItem(SIZE_KEY) || '18', 10);
-  if (savedSize >= 14 && savedSize <= 28) fontSize = savedSize;
-  document.getElementById('chapterBody').style.fontSize = fontSize + 'px';
+  if (!isNaN(savedSize)) {
+    fontSize = Math.min(MAX_SIZE, Math.max(MIN_SIZE, savedSize));
+  }
+  applyFontSize(fontSize);
 
   const select = document.getElementById('chapterSelect');
   CHAPTERS.forEach((ch, idx) => {
@@ -294,10 +511,27 @@ function goToChapter(idx, scroll = true) {
 function prevChapter() { goToChapter(currentIdx - 1); }
 function nextChapter() { goToChapter(currentIdx + 1); }
 
+function applyFontSize(size) {
+  fontSize = Math.min(MAX_SIZE, Math.max(MIN_SIZE, size));
+  const body = document.getElementById('chapterBody');
+  body.style.fontSize = fontSize + 'px';
+  body.style.lineHeight = Math.max(1.5, 1.9 - Math.max(0, fontSize - 16) * 0.0075).toFixed(2);
+  document.getElementById('sizeLabel').textContent = fontSize + 'px';
+  document.getElementById('btnSizeDec').disabled = fontSize <= MIN_SIZE;
+  document.getElementById('btnSizeInc').disabled = fontSize >= MAX_SIZE;
+}
+
 function changeFontSize(delta) {
-  fontSize = Math.min(28, Math.max(14, fontSize + delta));
-  document.getElementById('chapterBody').style.fontSize = fontSize + 'px';
+  applyFontSize(fontSize + delta);
   localStorage.setItem(SIZE_KEY, String(fontSize));
+}
+
+function setFont(key) {
+  const chosen = FONT_OPTIONS.find(f => f.key === key) || FONT_OPTIONS[0];
+  if (!chosen) return;
+  document.documentElement.style.setProperty('--reader-font', chosen.css);
+  document.getElementById('fontSelect').value = chosen.key;
+  localStorage.setItem(FONT_KEY, chosen.key);
 }
 
 function setTheme(name) {
@@ -320,6 +554,12 @@ function switchStory(storyId) {
   window.location.href = '/?story=' + encodeURIComponent(storyId) + '&mode=' + encodeURIComponent(MODE_PARAM);
 }
 
+window.addEventListener('wheel', function(e) {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  changeFontSize(e.deltaY < 0 ? 2 : -2);
+}, { passive: false });
+
 init();
 </script>
 </body>
@@ -331,9 +571,18 @@ init();
         string filePath,
         Story story,
         IEnumerable<Chapter> chapters,
-        ExportContentMode contentMode)
+        ExportContentMode contentMode,
+        string? preferredFontFamily = null,
+        string? customFontsDirectory = null)
     {
-        string html = BuildMobileHtml(story, chapters, contentMode);
+        string html = BuildMobileHtml(
+            story,
+            chapters,
+            contentMode,
+            allStories: null,
+            preferredFontFamily: preferredFontFamily,
+            customFonts: null,
+            customFontsDirectory: customFontsDirectory);
         await File.WriteAllTextAsync(filePath, html, Encoding.UTF8);
     }
 

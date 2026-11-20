@@ -80,6 +80,7 @@ public partial class MainWindow : Window
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
         ApplyEditorFont(ViewModel.EditorFontFamily);
         ApplyKeyBindings();
+        MmbTetherLine.StrokeDashArray = new Avalonia.Collections.AvaloniaList<double> { 3, 3 };
         OriginalTextBox.AddHandler(ScrollViewer.ScrollChangedEvent, OnOriginalScrollChanged);
         TranslatedTextBox.AddHandler(ScrollViewer.ScrollChangedEvent, OnTranslatedScrollChanged);
 
@@ -119,17 +120,8 @@ public partial class MainWindow : Window
             }
         };
 
-        ViewModel.RequestOpenGlossary = async (story) =>
-        {
-            var vm = new GlossaryViewModel(ViewModel.Repository, story);
-            var win = new GlossaryWindow(vm);
-            await win.ShowDialog(this);
-            await ViewModel.Editor.RefreshActiveGlossaryAsync(story.Id, ViewModel.OriginalText);
-            if (ViewModel.Editor.IsParagraphMode)
-            {
-                ViewModel.Editor.SyncParagraphPairs(ViewModel.OriginalText, ViewModel.TranslatedText);
-            }
-        };
+        ViewModel.RequestOpenGlossary = story => ShowGlossaryWindowAsync(story);
+        ViewModel.RequestAddSelectedOrOpenGlossary = AddSelectedOrOpenGlossaryAsync;
 
         ViewModel.RequestOpenSearchReplace = async (story, chapter) =>
         {
@@ -777,6 +769,7 @@ public partial class MainWindow : Window
         AddBinding(s.PrevChapterKey, ViewModel.PreviousChapterCommand);
         AddBinding(s.NextChapterKey, ViewModel.NextChapterCommand);
         AddBinding(s.ToggleSidebarKey, ViewModel.ToggleSidebarCommand);
+        AddBinding(s.AddToGlossaryKey, ViewModel.AddSelectedToGlossaryCommand);
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -1067,25 +1060,40 @@ public partial class MainWindow : Window
     }
 
     private async void OnAddSelectedToGlossaryClicked(object? sender, RoutedEventArgs e)
+        => await AddSelectedOrOpenGlossaryAsync();
+
+    private async Task AddSelectedOrOpenGlossaryAsync()
     {
         GlossaryPopup.IsOpen = false;
         if (ViewModel?.SelectedStory == null) return;
 
-        // ดึงข้อความที่เลือกจากตัวแปรบันทึก หรือจากช่องต้นฉบับ/คำแปล
-        string selected = _glossarySelectedText;
+        string? focusedTbSelected = (GetTopLevel(this)?.FocusManager?.GetFocusedElement() as TextBox)?.SelectedText;
+        string? readingSelected = ViewModel.IsFocusMode ? ReadingContentTextBlock.SelectedText : null;
+        string selected = !string.IsNullOrWhiteSpace(focusedTbSelected)
+            ? focusedTbSelected
+            : !string.IsNullOrWhiteSpace(readingSelected)
+                ? readingSelected
+                : !string.IsNullOrWhiteSpace(_glossarySelectedText)
+                    ? _glossarySelectedText
+                    : !string.IsNullOrWhiteSpace(OriginalTextBox.SelectedText)
+                        ? OriginalTextBox.SelectedText
+                        : TranslatedTextBox.SelectedText;
+
+        _glossarySelectedText = string.Empty;
+
         if (string.IsNullOrWhiteSpace(selected))
         {
-            selected = OriginalTextBox.SelectedText;
-            if (string.IsNullOrWhiteSpace(selected))
-            {
-                selected = TranslatedTextBox.SelectedText;
-            }
+            await ViewModel.OpenGlossaryAsync();
+            return;
         }
 
-        if (string.IsNullOrWhiteSpace(selected)) return;
+        await ShowGlossaryWindowAsync(ViewModel.SelectedStory, selected.Trim());
+    }
 
-        var story = ViewModel.SelectedStory;
-        var vm = new GlossaryViewModel(ViewModel.Repository, story, initialSource: selected.Trim());
+    private async Task ShowGlossaryWindowAsync(Story story, string? initialSource = null)
+    {
+        if (ViewModel == null) return;
+        var vm = new GlossaryViewModel(ViewModel.Repository, story, initialSource: initialSource);
         var win = new GlossaryWindow(vm);
         await win.ShowDialog(this);
         await ViewModel.Editor.RefreshActiveGlossaryAsync(story.Id, ViewModel.OriginalText);
@@ -1216,6 +1224,22 @@ public partial class MainWindow : Window
         {
             StopMmbAutoScroll();
         }
+
+        if (ViewModel != null &&
+            (e.KeyModifiers & KeyModifiers.Control) != 0 &&
+            Math.Abs(e.Delta.Y) > 0.01)
+        {
+            GlossaryPopup.IsOpen = false;
+            if (e.Delta.Y > 0)
+            {
+                ViewModel.IncreaseFontSize();
+            }
+            else
+            {
+                ViewModel.DecreaseFontSize();
+            }
+            e.Handled = true;
+        }
     }
 
     private static ScrollViewer? FindScrollableViewerAt(Visual? source)
@@ -1250,14 +1274,15 @@ public partial class MainWindow : Window
         _mmbMovedBeyondDeadzone = false;
         _mmbPressTimeUtc = DateTime.UtcNow;
 
-        Canvas.SetLeft(MmbScrollAnchor, anchorPos.X - 14);
-        Canvas.SetTop(MmbScrollAnchor, anchorPos.Y - 14);
+        Canvas.SetLeft(MmbScrollAnchor, anchorPos.X - 18);
+        Canvas.SetTop(MmbScrollAnchor, anchorPos.Y - 18);
         MmbScrollAnchor.IsVisible = true;
         DragGhostCanvas.Background = Brushes.Transparent;
         DragGhostCanvas.IsHitTestVisible = true;
         DragGhostCanvas.Cursor = new Cursor(StandardCursorType.SizeNorthSouth);
         DragGhostCanvas.IsVisible = true;
         Cursor = new Cursor(StandardCursorType.SizeNorthSouth);
+        UpdateMmbVisuals();
 
         _mmbScrollTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         _mmbScrollTimer.Tick -= OnMmbScrollTimerTick;
@@ -1272,6 +1297,9 @@ public partial class MainWindow : Window
         _mmbScrollViewer = null;
         _mmbScrollTimer?.Stop();
         MmbScrollAnchor.IsVisible = false;
+        MmbTetherLine.IsVisible = false;
+        MmbCursorDot.IsVisible = false;
+        MmbSpeedBadge.IsVisible = false;
         DragGhostCanvas.IsHitTestVisible = false;
         DragGhostCanvas.Background = null;
         DragGhostCanvas.Cursor = Cursor.Default;
@@ -1282,6 +1310,76 @@ public partial class MainWindow : Window
         Cursor = Cursor.Default;
     }
 
+    private void UpdateMmbVisuals()
+    {
+        var accentBrush = GetThemeBrush("AccentBrush", "#2563EB");
+        var borderBrush = GetThemeBrush("BorderSubtleBrush", "#27272A");
+        var mutedBrush = GetThemeBrush("TextMutedBrush", "#85858B");
+        var primaryBrush = GetThemeBrush("TextPrimaryBrush", "#EDEDED");
+
+        double dy = _mmbCurrentPoint.Y - _mmbAnchorPoint.Y;
+        const double deadzone = 8.0;
+        if (Math.Abs(dy) <= deadzone)
+        {
+            MmbScrollAnchor.BorderBrush = borderBrush;
+            MmbCenterDot.Fill = primaryBrush;
+            MmbUpArrow.Stroke = mutedBrush;
+            MmbUpArrow.Opacity = 0.65;
+            MmbDownArrow.Stroke = mutedBrush;
+            MmbDownArrow.Opacity = 0.65;
+            MmbTetherLine.IsVisible = false;
+            MmbCursorDot.IsVisible = false;
+            MmbSpeedBadge.IsVisible = false;
+            return;
+        }
+
+        bool isDown = dy > 0;
+        MmbScrollAnchor.BorderBrush = accentBrush;
+        MmbCenterDot.Fill = accentBrush;
+        MmbUpArrow.Stroke = isDown ? mutedBrush : accentBrush;
+        MmbUpArrow.Opacity = isDown ? 0.30 : 1.0;
+        MmbDownArrow.Stroke = isDown ? accentBrush : mutedBrush;
+        MmbDownArrow.Opacity = isDown ? 1.0 : 0.30;
+
+        double vx = _mmbCurrentPoint.X - _mmbAnchorPoint.X;
+        double vy = _mmbCurrentPoint.Y - _mmbAnchorPoint.Y;
+        double dist = Math.Sqrt(vx * vx + vy * vy);
+        if (dist > 20.0)
+        {
+            double ux = vx / dist;
+            double uy = vy / dist;
+            MmbTetherLine.StartPoint = new Point(_mmbAnchorPoint.X + ux * 18.0, _mmbAnchorPoint.Y + uy * 18.0);
+            MmbTetherLine.EndPoint = _mmbCurrentPoint;
+            MmbTetherLine.IsVisible = true;
+            Canvas.SetLeft(MmbCursorDot, _mmbCurrentPoint.X - 3);
+            Canvas.SetTop(MmbCursorDot, _mmbCurrentPoint.Y - 3);
+            MmbCursorDot.IsVisible = true;
+        }
+        else
+        {
+            MmbTetherLine.IsVisible = false;
+            MmbCursorDot.IsVisible = false;
+        }
+
+        double deltaPx = ComputeMmbScrollDeltaPx(Math.Abs(dy));
+        double speedRatio = Math.Clamp(deltaPx / 4.0, 0.2, 25.0);
+        MmbSpeedText.Text = $"{speedRatio:0.0}×";
+        double canvasWidth = DragGhostCanvas.Bounds.Width > 0 ? DragGhostCanvas.Bounds.Width : Bounds.Width;
+        double badgeX = _mmbAnchorPoint.X + 86 > canvasWidth
+            ? Math.Max(8, _mmbAnchorPoint.X - 72)
+            : _mmbAnchorPoint.X + 24;
+        Canvas.SetLeft(MmbSpeedBadge, badgeX);
+        Canvas.SetTop(MmbSpeedBadge, _mmbAnchorPoint.Y - 11);
+        MmbSpeedBadge.IsVisible = true;
+    }
+
+    private double ComputeMmbScrollDeltaPx(double absDy)
+    {
+        double effectiveMag = Math.Max(0, absDy - 8.0);
+        double sensitivity = ViewModel?.MmbScrollSensitivity ?? 1.0;
+        return Math.Pow(effectiveMag * 0.22, 1.35) * sensitivity;
+    }
+
     private void OnMmbScrollTimerTick(object? sender, EventArgs e)
     {
         if (!_mmbActive || _mmbScrollViewer == null) return;
@@ -1290,10 +1388,8 @@ public partial class MainWindow : Window
         const double deadzone = 8.0;
         if (Math.Abs(dy) <= deadzone) return;
 
-        double effective = Math.Sign(dy) * (Math.Abs(dy) - deadzone);
-        double sensitivity = ViewModel?.MmbScrollSensitivity ?? 1.0;
         // ความเร็วแบบเร่งตามระยะห่างจากจุดกึ่งกลางเหมือนเบราว์เซอร์
-        double delta = Math.Sign(effective) * Math.Pow(Math.Abs(effective) * 0.22, 1.35) * sensitivity;
+        double delta = Math.Sign(dy) * ComputeMmbScrollDeltaPx(Math.Abs(dy));
 
         double maxY = Math.Max(0, _mmbScrollViewer.Extent.Height - _mmbScrollViewer.Viewport.Height);
         double nextY = Math.Clamp(_mmbScrollViewer.Offset.Y + delta, 0, maxY);
@@ -1309,6 +1405,7 @@ public partial class MainWindow : Window
             {
                 _mmbMovedBeyondDeadzone = true;
             }
+            UpdateMmbVisuals();
         }
 
         if (ViewModel?.IsFocusMode == true && ReadingTopBar != null && !_mmbActive)

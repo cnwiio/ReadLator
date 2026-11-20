@@ -38,10 +38,14 @@ public class ShortkeysSettings
     public string PrevChapterKey { get; set; } = "Alt+Left";
     public string NextChapterKey { get; set; } = "Alt+Right";
     public string ToggleSidebarKey { get; set; } = "Ctrl+B";
+    public string AddToGlossaryKey { get; set; } = "Ctrl+G";
 }
 
 public class AppSettings
 {
+    public const int MinEditorFontSize = 12;
+    public const int MaxEditorFontSize = 96;
+
     public static IReadOnlyList<string> DefaultEditorFonts { get; } = new[]
     {
         "Leelawadee UI",

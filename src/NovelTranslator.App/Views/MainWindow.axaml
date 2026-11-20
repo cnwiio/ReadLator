@@ -4,7 +4,7 @@
         x:Class="NovelTranslator.App.Views.MainWindow"
         x:DataType="vm:MainViewModel"
         Icon="/Assets/avalonia-logo.ico"
-        Title="โปรแกรมแปลนิยายด้วย AI (NovelTranslator) v7.8"
+        Title="โปรแกรมแปลนิยายด้วย AI (NovelTranslator) v7.9"
         Width="1400" Height="880"
         MinWidth="960" MinHeight="640"
         WindowStartupLocation="CenterScreen"
@@ -63,7 +63,7 @@
                                 <MenuItem Header="บันทึกตอนนี้" Command="{Binding SaveCurrentChapterCommand}" InputGesture="{Binding Settings.Shortkeys.SaveKey}" />
                                 <Separator />
                                 <MenuItem Header="{Binding SearchReplaceMenuText}" Command="{Binding OpenSearchReplaceCommand}" />
-                                <MenuItem Header="พจนานุกรมคำศัพท์ (Glossary)" Command="{Binding OpenGlossaryCommand}" />
+                                <MenuItem Header="{Binding GlossaryMenuText}" Command="{Binding OpenGlossaryCommand}" />
                                 <MenuItem Header="สแกนหาศัพท์ใหม่ในตอนนี้ (AI)" Command="{Binding ScanNewTermsCommand}" />
                                 <Separator />
                                 <MenuItem Header="นำเข้าไฟล์นิยาย (.txt)" Command="{Binding ImportTxtFilesCommand}" />
@@ -506,7 +506,7 @@
                                             <Grid ColumnDefinitions="*, Auto, Auto, Auto">
                                                 <TextBlock Text="ขนาดตัวอักษร" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
                                                 <Button Grid.Column="1" Content="A-" Command="{Binding DecreaseFontSizeCommand}" Width="32" Height="28" Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
-                                                <TextBlock Grid.Column="2" Text="{Binding EditorFontSize, StringFormat='{}{0}px'}" FontSize="12" Width="40" TextAlignment="Center" VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="2" Text="{Binding EditorFontSize, StringFormat='{}{0}px'}" FontSize="12" Width="44" TextAlignment="Center" VerticalAlignment="Center" />
                                                 <Button Grid.Column="3" Content="A+" Command="{Binding IncreaseFontSizeCommand}" Width="32" Height="28" Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" />
                                             </Grid>
                                             <CheckBox Content="เลื่อนหน้าจอซ้าย-ขวาพร้อมกัน" IsChecked="{Binding IsSyncScrollEnabled}" FontSize="12" />
@@ -560,7 +560,7 @@
                           IsVisible="{Binding !Editor.IsParagraphMode}">
                         <TextBox x:Name="OriginalTextBox" Grid.Column="0" Text="{Binding OriginalText, Mode=TwoWay}"
                                  IsVisible="{Binding IsOriginalPaneVisible}"
-                                 FontFamily="{Binding EditorFontFamily}" FontSize="{Binding EditorFontSize}" LineHeight="32" Padding="20"
+                                 FontFamily="{Binding EditorFontFamily}" FontSize="{Binding EditorFontSize}" LineHeight="{Binding EditorLineHeight}" Padding="20"
                                  Background="{DynamicResource EditorBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
                                  CornerRadius="8" AcceptsReturn="True" TextWrapping="Wrap"
                                  ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -571,7 +571,7 @@
 
                         <TextBox x:Name="TranslatedTextBox" Grid.Column="2" Text="{Binding TranslatedText, Mode=TwoWay}"
                                  IsVisible="{Binding IsTranslatedPaneVisible}"
-                                 FontFamily="{Binding EditorFontFamily}" FontSize="{Binding EditorFontSize}" LineHeight="32" Padding="20"
+                                 FontFamily="{Binding EditorFontFamily}" FontSize="{Binding EditorFontSize}" LineHeight="{Binding EditorLineHeight}" Padding="20"
                                  Background="{DynamicResource EditorBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
                                  CornerRadius="8" AcceptsReturn="True" TextWrapping="Wrap"
                                  ScrollViewer.VerticalScrollBarVisibility="Auto"
@@ -618,7 +618,7 @@
                                                          AcceptsReturn="True" TextWrapping="Wrap"
                                                          FontFamily="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditorFontFamily}"
                                                          FontSize="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditorFontSize}"
-                                                         LineHeight="32" />
+                                                         LineHeight="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditorLineHeight}" />
                                             </Grid>
 
                                             <!-- ย่อหน้าคำแปลด้านขวา (คลิกขวาเพื่อแปลย่อหน้านี้ใหม่) -->
@@ -632,7 +632,7 @@
                                                          AcceptsReturn="True" TextWrapping="Wrap"
                                                          FontFamily="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditorFontFamily}"
                                                          FontSize="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditorFontSize}"
-                                                         LineHeight="32">
+                                                         LineHeight="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditorLineHeight}">
                                                     <TextBox.ContextMenu>
                                                         <ContextMenu>
                                                             <MenuItem Header="แปลย่อหน้านี้ใหม่" Command="{Binding RetranslateCommand}">
@@ -848,7 +848,7 @@
                                       ToolTip.Tip="เลือกแบบอักษร" />
                             <Button Command="{Binding DecreaseFontSizeCommand}" Content="A-" Width="32" Height="32" Padding="0"
                                     FontSize="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" ToolTip.Tip="ลดขนาดตัวอักษร" />
-                            <TextBlock Text="{Binding EditorFontSize, StringFormat='{}{0}px'}" FontSize="12" Width="36"
+                            <TextBlock Text="{Binding EditorFontSize, StringFormat='{}{0}px'}" FontSize="12" Width="44"
                                        TextAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
                             <Button Command="{Binding IncreaseFontSizeCommand}" Content="A+" Width="32" Height="32" Padding="0"
                                     FontSize="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" ToolTip.Tip="เพิ่มขนาดตัวอักษร" />
@@ -906,16 +906,29 @@
                                Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
                 </StackPanel>
             </Border>
-            <Border x:Name="MmbScrollAnchor" Width="28" Height="28" CornerRadius="14"
+            <Line x:Name="MmbTetherLine" StartPoint="0,0" EndPoint="0,0"
+                  Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.5" Opacity="0.65" IsVisible="False" />
+            <Ellipse x:Name="MmbCursorDot" Width="6" Height="6" Fill="{DynamicResource AccentBrush}" IsVisible="False" />
+            <Border x:Name="MmbScrollAnchor" Width="36" Height="36" CornerRadius="18"
                     Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
-                    BoxShadow="0 2 8 0 #30000000" Opacity="0.95"
+                    BoxShadow="0 4 14 0 #28000000" Opacity="0.96"
                     IsVisible="False">
-                <Canvas Width="26" Height="26" HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <Path Data="M9,9 L13,5 L17,9 M9,17 L13,21 L17,17" Stroke="{DynamicResource TextPrimaryBrush}"
-                          StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round" />
-                    <Ellipse Canvas.Left="11.5" Canvas.Top="11.5" Width="3" Height="3"
-                             Fill="{DynamicResource TextSecondaryBrush}" />
+                <Canvas Width="34" Height="34" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Ellipse Canvas.Left="4" Canvas.Top="4" Width="26" Height="26"
+                             Stroke="{DynamicResource BorderSubtleBrush}" StrokeThickness="1" Opacity="0.7" />
+                    <Path x:Name="MmbUpArrow" Data="M13,11.5 L17,7.5 L21,11.5" Stroke="{DynamicResource TextMutedBrush}"
+                          StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round" Opacity="0.65" />
+                    <Ellipse x:Name="MmbCenterDot" Canvas.Left="15" Canvas.Top="15" Width="4" Height="4"
+                             Fill="{DynamicResource TextPrimaryBrush}" />
+                    <Path x:Name="MmbDownArrow" Data="M13,22.5 L17,26.5 L21,22.5" Stroke="{DynamicResource TextMutedBrush}"
+                          StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round" Opacity="0.65" />
                 </Canvas>
+            </Border>
+            <Border x:Name="MmbSpeedBadge" CornerRadius="6" Padding="6,2"
+                    Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+                    BoxShadow="0 2 8 0 #22000000" IsVisible="False">
+                <TextBlock x:Name="MmbSpeedText" Text="1.0×" FontSize="11" FontWeight="Medium"
+                           Foreground="{DynamicResource TextSecondaryBrush}" />
             </Border>
         </Canvas>
 
@@ -923,12 +936,19 @@
         <Border Grid.RowSpan="2" Background="#000000" Opacity="{Binding DimOverlayOpacity}"
                 IsHitTestVisible="False" ZIndex="9990" />
 
-        <!-- Popup สำหรับเพิ่มคำศัพท์เข้า Glossary เมื่อมีการลากคลุมคำ (Pill Blue Only, ไม่มีพื้นหลังข้าง) -->
+        <!-- Popup สำหรับเพิ่มคำศัพท์เข้า Glossary เมื่อมีการลากคลุมคำ -->
         <Popup x:Name="GlossaryPopup" IsLightDismissEnabled="True" Placement="TopEdgeAlignedLeft">
-            <Button Classes="primary" Content="เพิ่มเข้า Glossary" Click="OnAddSelectedToGlossaryClicked"
-                    Height="26" FontSize="11" FontWeight="Medium" Padding="12,0"
-                    CornerRadius="13"
-                    VerticalContentAlignment="Center" HorizontalContentAlignment="Center" />
+            <Button Classes="primary" Click="OnAddSelectedToGlossaryClicked"
+                    Height="28" Padding="10,0" CornerRadius="8"
+                    VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
+                    ToolTip.Tip="เพิ่มข้อความที่เลือกเข้า Glossary">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <TextBlock Text="เพิ่มเข้า Glossary" FontSize="11" FontWeight="Medium" VerticalAlignment="Center" />
+                    <Border Background="#1D4ED8" CornerRadius="4" Padding="4,1" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding AddToGlossaryKeyText}" FontSize="11" Foreground="#DBEAFE" />
+                    </Border>
+                </StackPanel>
+            </Button>
         </Popup>
     </Grid>
 </Window>

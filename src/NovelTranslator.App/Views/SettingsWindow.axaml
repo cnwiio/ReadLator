@@ -454,7 +454,7 @@
                                 <TextBlock Text="ตั้งค่าปุ่มลัดของโปรแกรม (Shortkeys)" FontSize="15" FontWeight="SemiBold" />
                                 <TextBlock Text="คลิกที่ปุ่มลัดแล้วกดปุ่มบนคีย์บอร์ดเพื่อบันทึกปุ่มใหม่ หรือกด ↺ เพื่อคืนค่าเริ่มต้น" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" />
 
-                                <Grid ColumnDefinitions="*, 200" RowDefinitions="Auto, Auto, Auto, Auto, Auto, Auto, Auto, Auto, Auto" RowSpacing="12">
+                                <Grid ColumnDefinitions="*, 200" RowDefinitions="Auto, Auto, Auto, Auto, Auto, Auto, Auto, Auto, Auto, Auto" RowSpacing="12">
                                     <!-- 1. เริ่มแปล -->
                                     <StackPanel VerticalAlignment="Center">
                                         <TextBlock Text="เริ่มแปลตอนปัจจุบัน" FontSize="13" FontWeight="Medium" />
@@ -618,6 +618,25 @@
                                                   StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round" Width="14" Height="14" Stretch="Uniform" />
                                         </Button>
                                     </Grid>
+
+                                    <!-- 10. เพิ่มเข้า Glossary / เปิด Glossary -->
+                                    <StackPanel Grid.Row="9" VerticalAlignment="Center">
+                                        <TextBlock Text="เพิ่มคำที่เลือกเข้า Glossary / เปิด Glossary" FontSize="13" FontWeight="Medium" />
+                                        <TextBlock Text="เพิ่มข้อความที่ลากคลุมเข้า Glossary หรือเปิดหน้า Glossary ถ้าไม่ได้คลุมคำ" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Grid Grid.Row="9" Grid.Column="1" ColumnDefinitions="*, Auto">
+                                        <Button Command="{Binding StartRecordingCommand}" CommandParameter="AddToGlossaryKey"
+                                                Height="32" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                                ToolTip.Tip="คลิกแล้วกดปุ่มบนคีย์บอร์ดเพื่อเปลี่ยนปุ่ม (Esc เพื่อยกเลิก)">
+                                            <TextBlock Text="{Binding AddToGlossaryKeyDisplay}" FontSize="12" />
+                                        </Button>
+                                        <Button Grid.Column="1" Command="{Binding ResetShortcutCommand}" CommandParameter="AddToGlossaryKey"
+                                                Width="32" Height="32" Margin="6,0,0,0" Padding="0"
+                                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center" ToolTip.Tip="คืนค่าเริ่มต้น (Ctrl+G)">
+                                            <Path Data="M4,12 A8,8 0 1,0 6.34,6.34 M4,4 L4,9 L9,9" Stroke="{DynamicResource TextSecondaryBrush}"
+                                                  StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round" Width="14" Height="14" Stretch="Uniform" />
+                                        </Button>
+                                    </Grid>
                                 </Grid>
 
                                 <Separator Background="{DynamicResource BorderSubtleBrush}" Margin="0,8,0,4" />
@@ -657,7 +676,7 @@
 
                                     <TextBlock Grid.Row="1" Text="ขนาดตัวอักษร" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
                                     <Grid Grid.Row="1" Grid.Column="1" ColumnDefinitions="*, 64">
-                                        <Slider Minimum="14" Maximum="32" TickFrequency="1" IsSnapToTickEnabled="True"
+                                        <Slider Minimum="12" Maximum="96" TickFrequency="1" IsSnapToTickEnabled="True"
                                                 Value="{Binding EditorFontSize}" VerticalAlignment="Center" Margin="0,0,12,0" />
                                         <TextBox Grid.Column="1" Text="{Binding EditorFontSize}" Height="32" VerticalAlignment="Center" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" />
                                     </Grid>
@@ -701,11 +720,11 @@
                                     <StackPanel Spacing="10">
                                         <TextBlock Text="The quick brown fox&#x0a;jumps over the lazy dog."
                                                    TextWrapping="Wrap"
-                                                   LineHeight="34"
+                                                   LineHeight="{Binding PreviewLineHeight}"
                                                    FontFamily="{Binding CurrentFontFamily}" FontSize="{Binding EditorFontSize}" />
                                         <TextBlock Text="นิยายบทที่หนึ่ง: ท้องฟ้ายามราตรี&#x0a;พร่างพราวด้วยแสงดวงดาราอันไกลโพ้น..."
                                                    TextWrapping="Wrap"
-                                                   LineHeight="34"
+                                                   LineHeight="{Binding PreviewLineHeight}"
                                                    FontFamily="{Binding CurrentFontFamily}" FontSize="{Binding EditorFontSize}" />
                                     </StackPanel>
                                 </Border>

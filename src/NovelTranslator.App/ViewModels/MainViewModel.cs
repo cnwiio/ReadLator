@@ -104,6 +104,8 @@ public partial class MainViewModel : ObservableObject
     partial void OnIsSidebarVisibleChanged(bool value) => OnPropertyChanged(nameof(SidebarToggleText));
 
     public string TranslateKeyText => _settings.Shortkeys.TranslateKey;
+    public string AddToGlossaryKeyText => _settings.Shortkeys.AddToGlossaryKey;
+    public string GlossaryMenuText => $"พจนานุกรมคำศัพท์ (Glossary) ({_settings.Shortkeys.AddToGlossaryKey})";
     public string FocusModeKeyText => _settings.Shortkeys.FocusModeKey;
     public string SearchReplaceMenuText => $"ค้นหาและแทนที่คำแปล ({_settings.Shortkeys.SearchReplaceKey})";
     public string PrevChapterTooltipText => $"ตอนก่อนหน้า ({_settings.Shortkeys.PrevChapterKey})";
@@ -147,6 +149,7 @@ public partial class MainViewModel : ObservableObject
         }
     }
     public double ReadingLineHeight => Math.Round(EditorFontSize * 1.75);
+    public double EditorLineHeight => Math.Round(EditorFontSize * 1.6);
     public bool HasTranslatedContent => !string.IsNullOrWhiteSpace(TranslatedText);
 
     partial void OnIsFocusModeChanged(bool value)
@@ -190,10 +193,17 @@ public partial class MainViewModel : ObservableObject
 
     partial void OnEditorFontSizeChanged(int value)
     {
-        OnPropertyChanged(nameof(ReadingLineHeight));
-        if (value > 0 && _settings != null)
+        int clamped = Math.Clamp(value, AppSettings.MinEditorFontSize, AppSettings.MaxEditorFontSize);
+        if (clamped != value)
         {
-            _settings.EditorFontSize = value;
+            EditorFontSize = clamped;
+            return;
+        }
+        OnPropertyChanged(nameof(ReadingLineHeight));
+        OnPropertyChanged(nameof(EditorLineHeight));
+        if (_settings != null)
+        {
+            _settings.EditorFontSize = clamped;
             _settings.Save();
         }
     }
@@ -368,6 +378,7 @@ public partial class MainViewModel : ObservableObject
 
     // Actions สำหรับเปิดหน้าต่างย่อย
     public Func<Story, Task>? RequestOpenGlossary { get; set; }
+    public Func<Task>? RequestAddSelectedOrOpenGlossary { get; set; }
     public Func<Task>? RequestOpenSettings { get; set; }
     public Func<Story, Chapter?, Task>? RequestOpenSearchReplace { get; set; }
     public Func<string, Task<string?>>? RequestSaveFileDialog { get; set; }
@@ -398,7 +409,10 @@ public partial class MainViewModel : ObservableObject
     public MainViewModel(AppSettings settings, NovelDatabase database, bool deferInitialLoad = true)
     {
         _settings = settings;
-        _editorFontSize = Math.Clamp(_settings.EditorFontSize > 0 ? _settings.EditorFontSize : 20, 12, 32);
+        _editorFontSize = Math.Clamp(
+            _settings.EditorFontSize > 0 ? _settings.EditorFontSize : 20,
+            AppSettings.MinEditorFontSize,
+            AppSettings.MaxEditorFontSize);
         if (!string.IsNullOrWhiteSpace(_settings.EditorFontFamily) &&
             AvailableEditorFonts.Contains(_settings.EditorFontFamily, StringComparer.OrdinalIgnoreCase))
         {
@@ -519,7 +533,7 @@ public partial class MainViewModel : ObservableObject
         }
         if (fresh.EditorFontSize > 0)
         {
-            EditorFontSize = Math.Clamp(fresh.EditorFontSize, 12, 36);
+            EditorFontSize = Math.Clamp(fresh.EditorFontSize, AppSettings.MinEditorFontSize, AppSettings.MaxEditorFontSize);
         }
         if (fresh.AutoSaveDelaySeconds > 0)
         {
@@ -528,6 +542,8 @@ public partial class MainViewModel : ObservableObject
 
         OnPropertyChanged(nameof(SidebarToggleText));
         OnPropertyChanged(nameof(TranslateKeyText));
+        OnPropertyChanged(nameof(AddToGlossaryKeyText));
+        OnPropertyChanged(nameof(GlossaryMenuText));
         OnPropertyChanged(nameof(FocusModeKeyText));
         OnPropertyChanged(nameof(SearchReplaceMenuText));
         OnPropertyChanged(nameof(PrevChapterTooltipText));
@@ -620,13 +636,13 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     public void IncreaseFontSize()
     {
-        EditorFontSize = Math.Clamp(EditorFontSize + 2, 12, 32);
+        EditorFontSize = Math.Clamp(EditorFontSize + 2, AppSettings.MinEditorFontSize, AppSettings.MaxEditorFontSize);
     }
 
     [RelayCommand]
     public void DecreaseFontSize()
     {
-        EditorFontSize = Math.Clamp(EditorFontSize - 2, 12, 32);
+        EditorFontSize = Math.Clamp(EditorFontSize - 2, AppSettings.MinEditorFontSize, AppSettings.MaxEditorFontSize);
     }
 
     [RelayCommand]
@@ -2229,7 +2245,7 @@ public partial class MainViewModel : ObservableObject
         string? path = await RequestSaveFileDialog($"{SanitizeFileName(SelectedStory.Title)}.html");
         if (string.IsNullOrEmpty(path)) return;
 
-        await MobileExportService.ExportHtmlAsync(path, SelectedStory, Chapters, mode.Value);
+        await MobileExportService.ExportHtmlAsync(path, SelectedStory, Chapters, mode.Value, preferredFontFamily: EditorFontFamily);
         SaveStatusText = "ส่งออกไฟล์เว็บ (.html) สำหรับมือถือแล้ว";
     }
 
@@ -2264,7 +2280,7 @@ public partial class MainViewModel : ObservableObject
         {
             await FlushPendingSaveAsync();
             _wifiServer?.Dispose();
-            _wifiServer = new LocalWifiServer(_repository, () => SelectedStory?.Id);
+            _wifiServer = new LocalWifiServer(_repository, () => SelectedStory?.Id, getPreferredFontFamily: () => EditorFontFamily);
             _wifiServer.Start();
             OnPropertyChanged(nameof(IsWifiServerRunning));
             OnPropertyChanged(nameof(WifiServerMenuText));
@@ -2305,6 +2321,20 @@ public partial class MainViewModel : ObservableObject
         if (SelectedStory != null && RequestOpenGlossary != null)
         {
             await RequestOpenGlossary(SelectedStory);
+        }
+    }
+
+    [RelayCommand]
+    public async Task AddSelectedToGlossaryAsync()
+    {
+        if (SelectedStory == null) return;
+        if (RequestAddSelectedOrOpenGlossary != null)
+        {
+            await RequestAddSelectedOrOpenGlossary();
+        }
+        else
+        {
+            await OpenGlossaryAsync();
         }
     }
 

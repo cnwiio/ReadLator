@@ -177,6 +177,7 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string _prevChapterKey = "Alt+Left";
     [ObservableProperty] private string _nextChapterKey = "Alt+Right";
     [ObservableProperty] private string _toggleSidebarKey = "Ctrl+B";
+    [ObservableProperty] private string _addToGlossaryKey = "Ctrl+G";
 
     [ObservableProperty] private string? _recordingAction;
 
@@ -191,6 +192,7 @@ public partial class SettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(PrevChapterKeyDisplay));
         OnPropertyChanged(nameof(NextChapterKeyDisplay));
         OnPropertyChanged(nameof(ToggleSidebarKeyDisplay));
+        OnPropertyChanged(nameof(AddToGlossaryKeyDisplay));
         OnPropertyChanged(nameof(IsRecording));
         OnPropertyChanged(nameof(RecordingPromptText));
     }
@@ -207,6 +209,7 @@ public partial class SettingsViewModel : ObservableObject
     public string PrevChapterKeyDisplay => RecordingAction == nameof(PrevChapterKey) ? "กดปุ่ม..." : PrevChapterKey;
     public string NextChapterKeyDisplay => RecordingAction == nameof(NextChapterKey) ? "กดปุ่ม..." : NextChapterKey;
     public string ToggleSidebarKeyDisplay => RecordingAction == nameof(ToggleSidebarKey) ? "กดปุ่ม..." : ToggleSidebarKey;
+    public string AddToGlossaryKeyDisplay => RecordingAction == nameof(AddToGlossaryKey) ? "กดปุ่ม..." : AddToGlossaryKey;
 
     partial void OnTranslateKeyChanged(string value) => OnPropertyChanged(nameof(TranslateKeyDisplay));
     partial void OnTranslateAllKeyChanged(string value) => OnPropertyChanged(nameof(TranslateAllKeyDisplay));
@@ -217,6 +220,7 @@ public partial class SettingsViewModel : ObservableObject
     partial void OnPrevChapterKeyChanged(string value) => OnPropertyChanged(nameof(PrevChapterKeyDisplay));
     partial void OnNextChapterKeyChanged(string value) => OnPropertyChanged(nameof(NextChapterKeyDisplay));
     partial void OnToggleSidebarKeyChanged(string value) => OnPropertyChanged(nameof(ToggleSidebarKeyDisplay));
+    partial void OnAddToGlossaryKeyChanged(string value) => OnPropertyChanged(nameof(AddToGlossaryKeyDisplay));
 
     [RelayCommand]
     public void StartRecording(string action)
@@ -239,6 +243,7 @@ public partial class SettingsViewModel : ObservableObject
             case nameof(PrevChapterKey): PrevChapterKey = defaults.PrevChapterKey; break;
             case nameof(NextChapterKey): NextChapterKey = defaults.NextChapterKey; break;
             case nameof(ToggleSidebarKey): ToggleSidebarKey = defaults.ToggleSidebarKey; break;
+            case nameof(AddToGlossaryKey): AddToGlossaryKey = defaults.AddToGlossaryKey; break;
         }
         if (RecordingAction == action)
         {
@@ -259,6 +264,7 @@ public partial class SettingsViewModel : ObservableObject
         PrevChapterKey = defaults.PrevChapterKey;
         NextChapterKey = defaults.NextChapterKey;
         ToggleSidebarKey = defaults.ToggleSidebarKey;
+        AddToGlossaryKey = defaults.AddToGlossaryKey;
         RecordingAction = null;
     }
 
@@ -275,6 +281,7 @@ public partial class SettingsViewModel : ObservableObject
             case nameof(PrevChapterKey): PrevChapterKey = key; break;
             case nameof(NextChapterKey): NextChapterKey = key; break;
             case nameof(ToggleSidebarKey): ToggleSidebarKey = key; break;
+            case nameof(AddToGlossaryKey): AddToGlossaryKey = key; break;
         }
         RecordingAction = null;
     }
@@ -313,6 +320,17 @@ public partial class SettingsViewModel : ObservableObject
     }
 
     [ObservableProperty] private int _editorFontSize = 20;
+    public double PreviewLineHeight => Math.Round(EditorFontSize * 1.6);
+    partial void OnEditorFontSizeChanged(int value)
+    {
+        int clamped = Math.Clamp(value, AppSettings.MinEditorFontSize, AppSettings.MaxEditorFontSize);
+        if (clamped != value)
+        {
+            EditorFontSize = clamped;
+            return;
+        }
+        OnPropertyChanged(nameof(PreviewLineHeight));
+    }
 
     [ObservableProperty] private double _autoSaveDelaySeconds = 1.5;
 
@@ -371,6 +389,7 @@ public partial class SettingsViewModel : ObservableObject
         PrevChapterKey = settings.Shortkeys.PrevChapterKey;
         NextChapterKey = settings.Shortkeys.NextChapterKey;
         ToggleSidebarKey = settings.Shortkeys.ToggleSidebarKey;
+        AddToGlossaryKey = settings.Shortkeys.AddToGlossaryKey;
 
         // โหลดค่า System & Appearance
         TranslationAppearanceIndex = (int)settings.TranslationAppearance;
@@ -383,7 +402,10 @@ public partial class SettingsViewModel : ObservableObject
         BrightnessLevel = settings.BrightnessLevel is >= 30.0 and <= 100.0 ? settings.BrightnessLevel : 100.0;
         string requestedFont = string.IsNullOrWhiteSpace(settings.EditorFontFamily) ? "Tahoma" : settings.EditorFontFamily;
         EditorFontFamily = AvailableEditorFonts.Contains(requestedFont, StringComparer.OrdinalIgnoreCase) ? requestedFont : "Tahoma";
-        EditorFontSize = settings.EditorFontSize > 0 ? settings.EditorFontSize : 20;
+        EditorFontSize = Math.Clamp(
+            settings.EditorFontSize > 0 ? settings.EditorFontSize : 20,
+            AppSettings.MinEditorFontSize,
+            AppSettings.MaxEditorFontSize);
         AutoSaveDelaySeconds = settings.AutoSaveDelaySeconds > 0 ? settings.AutoSaveDelaySeconds : 1.5;
         MmbScrollSensitivity = settings.MmbScrollSensitivity is >= 0.2 and <= 5.0 ? settings.MmbScrollSensitivity : 1.0;
 
@@ -762,6 +784,7 @@ public partial class SettingsViewModel : ObservableObject
         target.Shortkeys.PrevChapterKey = PrevChapterKey;
         target.Shortkeys.NextChapterKey = NextChapterKey;
         target.Shortkeys.ToggleSidebarKey = ToggleSidebarKey;
+        target.Shortkeys.AddToGlossaryKey = AddToGlossaryKey;
 
         // บันทึก System & Appearance
         target.TranslationAppearance = TranslationAppearanceIndex == 1
@@ -775,7 +798,7 @@ public partial class SettingsViewModel : ObservableObject
         };
         target.BrightnessLevel = Math.Clamp(BrightnessLevel, 30.0, 100.0);
         target.EditorFontFamily = EditorFontFamily;
-        target.EditorFontSize = EditorFontSize;
+        target.EditorFontSize = Math.Clamp(EditorFontSize, AppSettings.MinEditorFontSize, AppSettings.MaxEditorFontSize);
         target.AutoSaveDelaySeconds = AutoSaveDelaySeconds;
         target.MmbScrollSensitivity = Math.Clamp(Math.Round(MmbScrollSensitivity, 1), 0.2, 5.0);
     }

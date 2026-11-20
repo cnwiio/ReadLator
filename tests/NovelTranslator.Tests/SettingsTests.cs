@@ -29,6 +29,7 @@ public class SettingsTests
         Assert.Equal("Alt+Left", settings.Shortkeys.PrevChapterKey);
         Assert.Equal("Alt+Right", settings.Shortkeys.NextChapterKey);
         Assert.Equal("Ctrl+B", settings.Shortkeys.ToggleSidebarKey);
+        Assert.Equal("Ctrl+G", settings.Shortkeys.AddToGlossaryKey);
     }
 
     [Fact]
@@ -528,6 +529,34 @@ public class SettingsTests
         var (fail, errMsg) = await badAsciiClient.TestConnectionAsync();
         Assert.False(fail);
         Assert.Contains("ASCII", errMsg);
+    }
+
+    [Fact]
+    public void SettingsViewModel_ClampsExtendedFontSizeRange12To96_AndManagesAddToGlossaryShortcut()
+    {
+        var settings = new AppSettings { EditorFontSize = 20 };
+        var vm = new SettingsViewModel(settings);
+
+        vm.EditorFontSize = 72;
+        Assert.Equal(72, vm.EditorFontSize);
+        Assert.Equal(Math.Round(72 * 1.6), vm.PreviewLineHeight);
+
+        vm.EditorFontSize = 120;
+        Assert.Equal(96, vm.EditorFontSize);
+        Assert.Equal(Math.Round(96 * 1.6), vm.PreviewLineHeight);
+
+        vm.EditorFontSize = 6;
+        Assert.Equal(12, vm.EditorFontSize);
+
+        vm.SetShortcut(nameof(vm.AddToGlossaryKey), "Ctrl+Shift+G");
+        Assert.Equal("Ctrl+Shift+G", vm.AddToGlossaryKeyDisplay);
+
+        vm.ApplyToSettings();
+        Assert.Equal(12, settings.EditorFontSize);
+        Assert.Equal("Ctrl+Shift+G", settings.Shortkeys.AddToGlossaryKey);
+
+        vm.ResetShortcut(nameof(vm.AddToGlossaryKey));
+        Assert.Equal("Ctrl+G", vm.AddToGlossaryKey);
     }
 
     private sealed class StubModelHandler : System.Net.Http.HttpMessageHandler
