@@ -847,6 +847,10 @@ public partial class MainWindow : Window
         {
             switch (mi.Tag as string)
             {
+                case "InsertBefore":
+                case "InsertAfter":
+                    mi.IsEnabled = !ViewModel.IsTranslating;
+                    break;
                 case "Translate":
                     mi.Header = ViewModel.TranslateButtonText;
                     mi.IsEnabled = !ViewModel.IsTranslating;
@@ -860,6 +864,20 @@ public partial class MainWindow : Window
                     break;
             }
         }
+    }
+
+    private async void OnContextInsertChapterBeforeClicked(object? sender, RoutedEventArgs e)
+    {
+        if (ViewModel == null || ViewModel.IsTranslating) return;
+        var target = sender is MenuItem mi ? mi.DataContext as Chapter : null;
+        await ViewModel.InsertChapterBeforeAsync(target);
+    }
+
+    private async void OnContextInsertChapterAfterClicked(object? sender, RoutedEventArgs e)
+    {
+        if (ViewModel == null || ViewModel.IsTranslating) return;
+        var target = sender is MenuItem mi ? mi.DataContext as Chapter : null;
+        await ViewModel.InsertChapterAfterAsync(target);
     }
 
     private async void OnContextTranslateChapterClicked(object? sender, RoutedEventArgs e)

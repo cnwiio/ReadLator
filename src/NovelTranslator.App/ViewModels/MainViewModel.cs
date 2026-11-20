@@ -1499,10 +1499,11 @@ public partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
-    public async Task InsertChapterBeforeAsync()
+    public async Task InsertChapterBeforeAsync(Chapter? targetChapter = null)
     {
         if (SelectedStory == null) return;
-        int targetIndex = SelectedChapter != null ? Chapters.IndexOf(SelectedChapter) : 0;
+        Chapter? anchor = targetChapter ?? SelectedChapter;
+        int targetIndex = anchor != null ? Chapters.IndexOf(anchor) : 0;
         if (targetIndex < 0) targetIndex = 0;
 
         int newOrdinal = targetIndex + 1;
@@ -1533,10 +1534,11 @@ public partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
-    public async Task InsertChapterAfterAsync()
+    public async Task InsertChapterAfterAsync(Chapter? targetChapter = null)
     {
         if (SelectedStory == null) return;
-        int targetIndex = SelectedChapter != null ? Chapters.IndexOf(SelectedChapter) + 1 : Chapters.Count;
+        Chapter? anchor = targetChapter ?? SelectedChapter;
+        int targetIndex = anchor != null ? Chapters.IndexOf(anchor) + 1 : Chapters.Count;
         if (targetIndex > Chapters.Count || targetIndex < 0) targetIndex = Chapters.Count;
 
         int newOrdinal = targetIndex + 1;
@@ -1612,48 +1614,6 @@ public partial class MainViewModel : ObservableObject
         if (chapter == null) return;
         chapter.EditingTitle = chapter.Title;
         chapter.IsEditingTitle = false;
-    }
-
-    [RelayCommand]
-    public async Task AddMultipleChaptersAsync()
-    {
-        if (SelectedStory == null) return;
-        if (RequestPromptDialog == null) return;
-
-        string? input = await RequestPromptDialog("เพิ่มหลายตอนพร้อมกัน", "กรุณาระบุจำนวนตอนที่ต้องการเพิ่ม (1-100):");
-        if (string.IsNullOrWhiteSpace(input) || !int.TryParse(input.Trim(), out int count) || count <= 0)
-        {
-            return;
-        }
-        if (count > 200) count = 200;
-
-        int startOrdinal = Chapters.Count > 0 ? Chapters.Max(c => c.Ordinal) + 1 : 1;
-        Chapter? firstNew = null;
-
-        for (int i = 0; i < count; i++)
-        {
-            int ord = startOrdinal + i;
-            var chapter = new Chapter
-            {
-                StoryId = SelectedStory.Id,
-                Ordinal = ord,
-                Title = $"ตอนที่ {ord}",
-                OriginalText = string.Empty,
-                TranslatedText = string.Empty,
-                Status = ChapterStatus.NotTranslated
-            };
-            chapter.Id = await _repository.InsertChapterAsync(chapter);
-            Chapters.Add(chapter);
-            firstNew ??= chapter;
-        }
-
-        await ResequenceOrdinalsAsync();
-        RefreshFilteredChapters();
-        if (firstNew != null)
-        {
-            SelectedChapter = firstNew;
-        }
-        SaveStatusText = $"เพิ่ม {count} ตอนใหม่แล้ว";
     }
 
     [RelayCommand]
