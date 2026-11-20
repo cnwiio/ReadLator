@@ -49,6 +49,11 @@ public partial class MainWindow : Window
     private bool _mmbMovedBeyondDeadzone;
     private DateTime _mmbPressTimeUtc;
     private DispatcherTimer? _mmbScrollTimer;
+    private static readonly Cursor MmbCursorIdle = new(StandardCursorType.SizeNorthSouth);
+    private static readonly Cursor MmbCursorUp = new(StandardCursorType.TopSide);
+    private static readonly Cursor MmbCursorDown = new(StandardCursorType.BottomSide);
+    private readonly List<InputElement> _mmbCursorOverrides = new();
+    private IPointer? _mmbCapturedPointer;
 
     private bool _isClosingAfterFlush;
 
@@ -1212,7 +1217,7 @@ public partial class MainWindow : Window
             var sv = FindScrollableViewerAt(e.Source as Visual);
             if (sv != null)
             {
-                StartMmbAutoScroll(sv, e.GetPosition(DragGhostCanvas));
+                StartMmbAutoScroll(sv, e.GetPosition(DragGhostCanvas), e);
                 e.Handled = true;
             }
         }
@@ -1264,7 +1269,7 @@ public partial class MainWindow : Window
         return null;
     }
 
-    private void StartMmbAutoScroll(ScrollViewer sv, Point anchorPos)
+    private void StartMmbAutoScroll(ScrollViewer sv, Point anchorPos, PointerPressedEventArgs e)
     {
         _mmbScrollViewer = sv;
         _mmbAnchorPoint = anchorPos;
@@ -1274,14 +1279,16 @@ public partial class MainWindow : Window
         _mmbMovedBeyondDeadzone = false;
         _mmbPressTimeUtc = DateTime.UtcNow;
 
+        CollectMmbCursorOverrides(sv, e.Source as Visual);
+        _mmbCapturedPointer = e.Pointer;
+        e.Pointer.Capture(DragGhostCanvas);
+
         Canvas.SetLeft(MmbScrollAnchor, anchorPos.X - 18);
         Canvas.SetTop(MmbScrollAnchor, anchorPos.Y - 18);
         MmbScrollAnchor.IsVisible = true;
         DragGhostCanvas.Background = Brushes.Transparent;
         DragGhostCanvas.IsHitTestVisible = true;
-        DragGhostCanvas.Cursor = new Cursor(StandardCursorType.SizeNorthSouth);
         DragGhostCanvas.IsVisible = true;
-        Cursor = new Cursor(StandardCursorType.SizeNorthSouth);
         UpdateMmbVisuals();
 
         _mmbScrollTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
@@ -1290,24 +1297,78 @@ public partial class MainWindow : Window
         _mmbScrollTimer.Start();
     }
 
+    private void CollectMmbCursorOverrides(ScrollViewer sv, Visual? source)
+    {
+        _mmbCursorOverrides.Clear();
+        void Add(Visual? v)
+        {
+            if (v is InputElement ie && !_mmbCursorOverrides.Contains(ie))
+            {
+                _mmbCursorOverrides.Add(ie);
+            }
+        }
+
+        Add(sv);
+        Add(source);
+        for (var cur = source; cur != null && !ReferenceEquals(cur, this); cur = cur.GetVisualParent())
+        {
+            if (cur is TextBox or SelectableTextBlock or ScrollViewer or Avalonia.Controls.Presenters.TextPresenter)
+            {
+                Add(cur);
+            }
+            if (cur is TextBox tb)
+            {
+                foreach (var tp in tb.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.TextPresenter>())
+                {
+                    Add(tp);
+                }
+                break;
+            }
+        }
+
+        Add(OriginalTextBox);
+        Add(TranslatedTextBox);
+        Add(ReadingContentTextBlock);
+        foreach (var tp in OriginalTextBox.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.TextPresenter>()) Add(tp);
+        foreach (var tp in TranslatedTextBox.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.TextPresenter>()) Add(tp);
+    }
+
+    private void ApplyMmbCursor(Cursor cursor)
+    {
+        Cursor = cursor;
+        DragGhostCanvas.Cursor = cursor;
+        foreach (var el in _mmbCursorOverrides)
+        {
+            el.Cursor = cursor;
+        }
+    }
+
     private void StopMmbAutoScroll()
     {
         _mmbActive = false;
         _mmbLatched = false;
         _mmbScrollViewer = null;
         _mmbScrollTimer?.Stop();
+
+        if (_mmbCapturedPointer?.Captured == DragGhostCanvas)
+        {
+            _mmbCapturedPointer.Capture(null);
+        }
+        _mmbCapturedPointer = null;
+
         MmbScrollAnchor.IsVisible = false;
         MmbTetherLine.IsVisible = false;
         MmbCursorDot.IsVisible = false;
         MmbSpeedBadge.IsVisible = false;
         DragGhostCanvas.IsHitTestVisible = false;
         DragGhostCanvas.Background = null;
-        DragGhostCanvas.Cursor = Cursor.Default;
-        if (!_isDragging)
+        DragGhostCanvas.ClearValue(CursorProperty);
+        foreach (var el in _mmbCursorOverrides)
         {
-            DragGhostCanvas.IsVisible = false;
+            el.ClearValue(CursorProperty);
         }
-        Cursor = Cursor.Default;
+        _mmbCursorOverrides.Clear();
+        ClearValue(CursorProperty);
     }
 
     private void UpdateMmbVisuals()
@@ -1321,6 +1382,7 @@ public partial class MainWindow : Window
         const double deadzone = 8.0;
         if (Math.Abs(dy) <= deadzone)
         {
+            ApplyMmbCursor(MmbCursorIdle);
             MmbScrollAnchor.BorderBrush = borderBrush;
             MmbCenterDot.Fill = primaryBrush;
             MmbUpArrow.Stroke = mutedBrush;
@@ -1334,6 +1396,7 @@ public partial class MainWindow : Window
         }
 
         bool isDown = dy > 0;
+        ApplyMmbCursor(isDown ? MmbCursorDown : MmbCursorUp);
         MmbScrollAnchor.BorderBrush = accentBrush;
         MmbCenterDot.Fill = accentBrush;
         MmbUpArrow.Stroke = isDown ? mutedBrush : accentBrush;
@@ -1525,6 +1588,11 @@ public partial class MainWindow : Window
             else
             {
                 _mmbLatched = true;
+                if (_mmbCapturedPointer?.Captured == DragGhostCanvas)
+                {
+                    _mmbCapturedPointer.Capture(null);
+                }
+                _mmbCapturedPointer = null;
             }
             e.Handled = true;
             return;
@@ -1543,10 +1611,6 @@ public partial class MainWindow : Window
 
         ClearDragIndicator();
         DragGhostBorder.IsVisible = false;
-        if (!_mmbActive)
-        {
-            DragGhostCanvas.IsVisible = false;
-        }
         Cursor = Cursor.Default;
         ResetDragState();
 

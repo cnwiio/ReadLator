@@ -602,6 +602,15 @@ public class NewFeaturesTests : IDisposable
             Assert.Contains("const MIN_SIZE = 12;", html);
             Assert.Contains("e.ctrlKey", html);
             Assert.Contains("DEFAULT_FONT_KEY = 'custom_0'", html);
+            Assert.Contains("id=\"prevTopBtn\"", html);
+            Assert.Contains("id=\"nextTopBtn\"", html);
+            Assert.Contains("id=\"readerTopbar\"", html);
+            Assert.Contains("id=\"topbarPeek\"", html);
+            Assert.Contains("showTopbar()", html);
+            Assert.Contains("hideTopbar()", html);
+            Assert.Contains("upAccum >= 48", html);
+            Assert.Contains("--topbar-h", html);
+            Assert.Contains("syncNavButtons", html);
         }
         finally
         {

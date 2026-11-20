@@ -233,8 +233,10 @@ public static class MobileExportService
   }
   body.hide-orig .orig-p { display: none; }
   .topbar {
-    position: sticky;
+    position: fixed;
     top: 0;
+    left: 0;
+    right: 0;
     z-index: 20;
     background: var(--card);
     border-bottom: 1px solid var(--border);
@@ -242,6 +244,38 @@ public static class MobileExportService
     display: flex;
     flex-direction: column;
     gap: 8px;
+    transform: translateY(0);
+    transition: transform 0.22s ease-out;
+  }
+  .topbar.is-hidden {
+    transform: translateY(-100%);
+    pointer-events: none;
+  }
+  .topbar-peek {
+    position: fixed;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 19;
+    padding: 4px 20px 10px;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease-out;
+  }
+  .topbar-peek.is-visible {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .topbar-peek-bar {
+    display: block;
+    width: 36px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--muted);
+    opacity: 0.45;
   }
   .topbar-row {
     display: flex;
@@ -291,9 +325,22 @@ public static class MobileExportService
   .ctrl-select {
     max-width: 100%;
     flex: 1;
-    min-width: 144px;
+    min-width: 112px;
     justify-content: flex-start;
     padding: 0 8px;
+  }
+  .chapter-nav-group {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1 1 220px;
+    min-width: 0;
+  }
+  .top-nav-btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    flex-shrink: 0;
   }
   .font-select {
     flex: 0 1 168px;
@@ -347,7 +394,7 @@ public static class MobileExportService
   .reader-wrap {
     max-width: 740px;
     margin: 0 auto;
-    padding: 24px 20px 64px;
+    padding: calc(var(--topbar-h, 96px) + 20px) 20px 64px;
   }
   .chapter-heading {
     font-size: 1.35em;
@@ -401,7 +448,7 @@ public static class MobileExportService
 </style>
 </head>
 <body>
-  <header class="topbar">
+  <header id="readerTopbar" class="topbar">
     <div class="topbar-row">
       {{(hasMultiStories ? storySelectorHtml : $"<h1 class=\"story-title\">{storyTitleHtml}</h1>")}}
       <div class="ctrl-group">
@@ -418,7 +465,15 @@ public static class MobileExportService
       </div>
     </div>
     <div class="topbar-row">
-      <select id="chapterSelect" class="ctrl-select" onchange="goToChapter(parseInt(this.value, 10))" aria-label="เลือกตอน"></select>
+      <div class="chapter-nav-group">
+        <button id="prevTopBtn" class="ctrl-btn top-nav-btn" onclick="prevChapter()" aria-label="ตอนก่อนหน้า" title="ตอนก่อนหน้า">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <select id="chapterSelect" class="ctrl-select" onchange="goToChapter(parseInt(this.value, 10))" aria-label="เลือกตอน"></select>
+        <button id="nextTopBtn" class="ctrl-btn top-nav-btn" onclick="nextChapter()" aria-label="ตอนถัดไป" title="ตอนถัดไป">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+        </button>
+      </div>
       <select id="fontSelect" class="ctrl-select font-select" onchange="setFont(this.value)" aria-label="เลือกแบบอักษร"></select>
       <div class="ctrl-group">
         {{modeToggleHtml}}
@@ -426,8 +481,11 @@ public static class MobileExportService
       </div>
     </div>
   </header>
+  <button id="topbarPeek" class="topbar-peek" onclick="showTopbar()" aria-label="แสดงแถบเมนู" title="แสดงแถบเมนู">
+    <span class="topbar-peek-bar"></span>
+  </button>
 
-  <main class="reader-wrap">
+  <main id="readerWrap" class="reader-wrap">
     <h2 id="chapterTitle" class="chapter-heading"></h2>
     <article id="chapterBody" class="chapter-body">{{initialContent}}</article>
     <nav class="nav-bar">
@@ -455,6 +513,39 @@ const MAX_SIZE = {{MaxWebFontSize}};
 const MODE_PARAM = '{{(contentMode == ExportContentMode.Bilingual ? "bilingual" : "translated")}}';
 let currentIdx = 0;
 let fontSize = 18;
+let lastScrollY = 0;
+let downAccum = 0;
+let upAccum = 0;
+let suppressHideUntil = 0;
+
+function syncTopbarHeight() {
+  const bar = document.getElementById('readerTopbar');
+  if (bar) {
+    document.documentElement.style.setProperty('--topbar-h', bar.offsetHeight + 'px');
+  }
+}
+
+function showTopbar() {
+  const bar = document.getElementById('readerTopbar');
+  const peek = document.getElementById('topbarPeek');
+  if (bar) bar.classList.remove('is-hidden');
+  if (peek) peek.classList.remove('is-visible');
+}
+
+function hideTopbar() {
+  const bar = document.getElementById('readerTopbar');
+  const peek = document.getElementById('topbarPeek');
+  if (!bar || bar.contains(document.activeElement)) return;
+  bar.classList.add('is-hidden');
+  if (peek) peek.classList.add('is-visible');
+}
+
+function syncNavButtons(disablePrev, disableNext) {
+  document.getElementById('prevBtn').disabled = disablePrev;
+  document.getElementById('prevTopBtn').disabled = disablePrev;
+  document.getElementById('nextBtn').disabled = disableNext;
+  document.getElementById('nextTopBtn').disabled = disableNext;
+}
 
 function init() {
   const savedTheme = localStorage.getItem(THEME_KEY) || 'light';
@@ -485,9 +576,11 @@ function init() {
     select.appendChild(opt);
   });
 
+  syncTopbarHeight();
+  lastScrollY = Math.max(0, window.scrollY || 0);
+
   if (CHAPTERS.length === 0) {
-    document.getElementById('prevBtn').disabled = true;
-    document.getElementById('nextBtn').disabled = true;
+    syncNavButtons(true, true);
     return;
   }
 
@@ -502,10 +595,15 @@ function goToChapter(idx, scroll = true) {
   document.getElementById('chapterTitle').textContent = ch.title;
   document.getElementById('chapterBody').innerHTML = ch.html;
   document.getElementById('chapterSelect').value = String(idx);
-  document.getElementById('prevBtn').disabled = idx <= 0;
-  document.getElementById('nextBtn').disabled = idx >= CHAPTERS.length - 1;
+  syncNavButtons(idx <= 0, idx >= CHAPTERS.length - 1);
   localStorage.setItem(STORY_KEY, String(idx));
-  if (scroll) window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (scroll) {
+    suppressHideUntil = Date.now() + 650;
+    downAccum = 0;
+    upAccum = 0;
+    showTopbar();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
 }
 
 function prevChapter() { goToChapter(currentIdx - 1); }
@@ -559,6 +657,57 @@ window.addEventListener('wheel', function(e) {
   e.preventDefault();
   changeFontSize(e.deltaY < 0 ? 2 : -2);
 }, { passive: false });
+
+window.addEventListener('scroll', function() {
+  const y = Math.max(0, window.scrollY || 0);
+  const dy = y - lastScrollY;
+  lastScrollY = y;
+
+  if (y <= 24) {
+    downAccum = 0;
+    upAccum = 0;
+    showTopbar();
+    return;
+  }
+  if (Date.now() < suppressHideUntil) return;
+
+  if (dy > 0) {
+    upAccum = 0;
+    downAccum += dy;
+    if (y > 72 && downAccum >= 28) {
+      hideTopbar();
+      downAccum = 0;
+    }
+  } else if (dy < 0) {
+    downAccum = 0;
+    upAccum += -dy;
+    if (upAccum >= 48) {
+      showTopbar();
+      upAccum = 0;
+    }
+  }
+}, { passive: true });
+
+window.addEventListener('mousemove', function(e) {
+  if (e.clientY <= 36 && (window.scrollY || 0) > 24) {
+    showTopbar();
+  }
+}, { passive: true });
+
+window.addEventListener('resize', syncTopbarHeight);
+
+document.getElementById('readerWrap').addEventListener('click', function(e) {
+  if (e.target.closest('button, a, select, input, label')) return;
+  const sel = window.getSelection();
+  if (sel && sel.toString().trim().length > 0) return;
+  const bar = document.getElementById('readerTopbar');
+  if (!bar) return;
+  if (bar.classList.contains('is-hidden')) {
+    showTopbar();
+  } else if ((window.scrollY || 0) > 72) {
+    hideTopbar();
+  }
+});
 
 init();
 </script>
