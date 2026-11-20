@@ -49,9 +49,10 @@ public partial class MainWindow : Window
     private bool _mmbMovedBeyondDeadzone;
     private DateTime _mmbPressTimeUtc;
     private DispatcherTimer? _mmbScrollTimer;
-    private static readonly Cursor MmbCursorIdle = new(StandardCursorType.SizeNorthSouth);
-    private static readonly Cursor MmbCursorUp = new(StandardCursorType.TopSide);
-    private static readonly Cursor MmbCursorDown = new(StandardCursorType.BottomSide);
+    private Cursor? _mmbCursorIdle;
+    private Cursor? _mmbCursorUp;
+    private Cursor? _mmbCursorDown;
+    private Cursor? _activeMmbCursor;
     private readonly List<InputElement> _mmbCursorOverrides = new();
     private IPointer? _mmbCapturedPointer;
 
@@ -1279,6 +1280,8 @@ public partial class MainWindow : Window
         _mmbMovedBeyondDeadzone = false;
         _mmbPressTimeUtc = DateTime.UtcNow;
 
+        EnsureMmbCursors();
+        _activeMmbCursor = null;
         CollectMmbCursorOverrides(sv, e.Source as Visual);
         _mmbCapturedPointer = e.Pointer;
         e.Pointer.Capture(DragGhostCanvas);
@@ -1295,6 +1298,79 @@ public partial class MainWindow : Window
         _mmbScrollTimer.Tick -= OnMmbScrollTimerTick;
         _mmbScrollTimer.Tick += OnMmbScrollTimerTick;
         _mmbScrollTimer.Start();
+    }
+
+    private void EnsureMmbCursors()
+    {
+        if (_mmbCursorIdle != null && _mmbCursorUp != null && _mmbCursorDown != null) return;
+        // Win32 maps StandardCursorType.TopSide/BottomSide to IDC_SIZENS (same as SizeNorthSouth), so draw crisp directional cursors.
+        _mmbCursorIdle ??= CreateMmbDirectionalCursor(0);
+        _mmbCursorUp ??= CreateMmbDirectionalCursor(-1);
+        _mmbCursorDown ??= CreateMmbDirectionalCursor(1);
+    }
+
+    private static Cursor CreateMmbDirectionalCursor(int direction)
+    {
+        try
+        {
+            using var rtb = new RenderTargetBitmap(new PixelSize(32, 32), new Vector(96, 96));
+            using (var ctx = rtb.CreateDrawingContext())
+            {
+                var haloPen = new Pen(Brushes.White, 2.8, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
+                var fill = new SolidColorBrush(direction == 0 ? Color.Parse("#18181B") : Color.Parse("#2563EB"));
+
+                static StreamGeometry Poly(params Point[] pts)
+                {
+                    var g = new StreamGeometry();
+                    using var gc = g.Open();
+                    gc.BeginFigure(pts[0], isFilled: true);
+                    for (int i = 1; i < pts.Length; i++) gc.LineTo(pts[i]);
+                    gc.EndFigure(isClosed: true);
+                    return g;
+                }
+
+                void DrawOutlined(Geometry g)
+                {
+                    ctx.DrawGeometry(null, haloPen, g);
+                    ctx.DrawGeometry(fill, null, g);
+                }
+
+                void DrawDot(Point center, double radius)
+                {
+                    ctx.DrawEllipse(Brushes.White, null, center, radius + 1.4, radius + 1.4);
+                    ctx.DrawEllipse(fill, null, center, radius, radius);
+                }
+
+                if (direction == 0)
+                {
+                    DrawOutlined(Poly(new Point(16, 4), new Point(10.5, 11), new Point(21.5, 11)));
+                    DrawDot(new Point(16, 16), 2.2);
+                    DrawOutlined(Poly(new Point(16, 28), new Point(10.5, 21), new Point(21.5, 21)));
+                }
+                else if (direction < 0)
+                {
+                    DrawOutlined(Poly(
+                        new Point(16, 3), new Point(9, 12), new Point(13.5, 12),
+                        new Point(13.5, 19.5), new Point(18.5, 19.5),
+                        new Point(18.5, 12), new Point(23, 12)));
+                    DrawDot(new Point(16, 25), 2.0);
+                }
+                else
+                {
+                    DrawOutlined(Poly(
+                        new Point(16, 29), new Point(9, 20), new Point(13.5, 20),
+                        new Point(13.5, 12.5), new Point(18.5, 12.5),
+                        new Point(18.5, 20), new Point(23, 20)));
+                    DrawDot(new Point(16, 7), 2.0);
+                }
+            }
+
+            return new Cursor(rtb, new PixelPoint(16, 16));
+        }
+        catch
+        {
+            return new Cursor(StandardCursorType.SizeNorthSouth);
+        }
     }
 
     private void CollectMmbCursorOverrides(ScrollViewer sv, Visual? source)
@@ -1333,8 +1409,10 @@ public partial class MainWindow : Window
         foreach (var tp in TranslatedTextBox.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.TextPresenter>()) Add(tp);
     }
 
-    private void ApplyMmbCursor(Cursor cursor)
+    private void ApplyMmbCursor(Cursor? cursor)
     {
+        if (cursor == null || ReferenceEquals(_activeMmbCursor, cursor)) return;
+        _activeMmbCursor = cursor;
         Cursor = cursor;
         DragGhostCanvas.Cursor = cursor;
         foreach (var el in _mmbCursorOverrides)
@@ -1348,6 +1426,7 @@ public partial class MainWindow : Window
         _mmbActive = false;
         _mmbLatched = false;
         _mmbScrollViewer = null;
+        _activeMmbCursor = null;
         _mmbScrollTimer?.Stop();
 
         if (_mmbCapturedPointer?.Captured == DragGhostCanvas)
@@ -1382,7 +1461,7 @@ public partial class MainWindow : Window
         const double deadzone = 8.0;
         if (Math.Abs(dy) <= deadzone)
         {
-            ApplyMmbCursor(MmbCursorIdle);
+            ApplyMmbCursor(_mmbCursorIdle);
             MmbScrollAnchor.BorderBrush = borderBrush;
             MmbCenterDot.Fill = primaryBrush;
             MmbUpArrow.Stroke = mutedBrush;
@@ -1396,7 +1475,7 @@ public partial class MainWindow : Window
         }
 
         bool isDown = dy > 0;
-        ApplyMmbCursor(isDown ? MmbCursorDown : MmbCursorUp);
+        ApplyMmbCursor(isDown ? _mmbCursorDown : _mmbCursorUp);
         MmbScrollAnchor.BorderBrush = accentBrush;
         MmbCenterDot.Fill = accentBrush;
         MmbUpArrow.Stroke = isDown ? mutedBrush : accentBrush;
