@@ -246,6 +246,48 @@ public class NovelRepository
         await conn.ExecuteAsync(sql, chunk);
     }
 
+    public async Task SaveChunkProgressAsync(
+        long chunkId,
+        string chunkTranslatedText,
+        bool isCompleted,
+        bool hasWarning,
+        string warningMessage,
+        long chapterId,
+        string chapterTranslatedText,
+        ChapterStatus chapterStatus)
+    {
+        using var conn = _database.CreateConnection();
+        using var transaction = conn.BeginTransaction();
+
+        const string chunkSql = @"
+            UPDATE ChapterChunks
+            SET TranslatedText = @TranslatedText, IsCompleted = @IsCompleted,
+                HasWarning = @HasWarning, WarningMessage = @WarningMessage
+            WHERE Id = @Id";
+        await conn.ExecuteAsync(chunkSql, new
+        {
+            Id = chunkId,
+            TranslatedText = chunkTranslatedText,
+            IsCompleted = isCompleted ? 1 : 0,
+            HasWarning = hasWarning ? 1 : 0,
+            WarningMessage = warningMessage
+        }, transaction);
+
+        const string chapterSql = @"
+            UPDATE Chapters
+            SET TranslatedText = @TranslatedText, Status = @Status, UpdatedAt = @UpdatedAt
+            WHERE Id = @Id";
+        await conn.ExecuteAsync(chapterSql, new
+        {
+            Id = chapterId,
+            TranslatedText = chapterTranslatedText,
+            Status = (int)chapterStatus,
+            UpdatedAt = DateTime.UtcNow
+        }, transaction);
+
+        transaction.Commit();
+    }
+
     // ================= Glossary =================
 
     public async Task<List<GlossaryEntry>> GetGlossaryByStoryAsync(long storyId)

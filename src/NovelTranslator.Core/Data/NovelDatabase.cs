@@ -102,7 +102,12 @@ public class NovelDatabase
                 VALUES (new.Id, new.StoryId, new.Title, new.OriginalText, new.TranslatedText);
             END;
 
-            CREATE TRIGGER IF NOT EXISTS trg_chapters_au AFTER UPDATE ON Chapters BEGIN
+            DROP TRIGGER IF EXISTS trg_chapters_au;
+            CREATE TRIGGER trg_chapters_au AFTER UPDATE OF Title, OriginalText, TranslatedText ON Chapters
+            WHEN old.Title IS NOT new.Title
+              OR old.OriginalText IS NOT new.OriginalText
+              OR old.TranslatedText IS NOT new.TranslatedText
+            BEGIN
                 DELETE FROM Chapters_Fts WHERE ChapterId = old.Id;
                 INSERT INTO Chapters_Fts(ChapterId, StoryId, Title, OriginalText, TranslatedText)
                 VALUES (new.Id, new.StoryId, new.Title, new.OriginalText, new.TranslatedText);

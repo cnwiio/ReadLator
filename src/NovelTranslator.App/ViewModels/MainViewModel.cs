@@ -27,6 +27,7 @@ public partial class MainViewModel : ObservableObject
     public AppSettings Settings => _settings;
     public NovelRepository Repository => _repository;
     private CancellationTokenSource? _translationCts;
+    private CancellationTokenSource? _backgroundGlossaryCts;
     private CancellationTokenSource? _webImportCts;
     private LocalWifiServer? _wifiServer;
     private readonly DispatcherTimer _autoSaveTimer;
@@ -35,6 +36,15 @@ public partial class MainViewModel : ObservableObject
     private bool _isBatchSwitchingChapter;
     private bool _userNavigatedDuringBatch;
     internal Func<AppSettings, ILlmClient>? LlmClientFactory { get; set; }
+    internal Task? LastBackgroundGlossaryTask { get; private set; }
+
+    private ILlmClient CreateLlmClient() => LlmClientFactory?.Invoke(_settings) ?? new LlmClient(_settings);
+
+    private void PrewarmLlmConnection()
+    {
+        if (LlmClientFactory != null) return;
+        _ = new LlmClient(_settings).PrewarmConnectionAsync();
+    }
 
     // Sub-ViewModels สำหรับลดภาระ God Node
     public StoryListViewModel StoryList { get; } = new();
@@ -554,6 +564,7 @@ public partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(FocusModeTooltipText));
 
         UpdateActiveModelDisplay();
+        PrewarmLlmConnection();
     }
 
     private void UpdateActiveModelDisplay()
@@ -679,6 +690,7 @@ public partial class MainViewModel : ObservableObject
 
     internal async Task LoadInitialDataAsync()
     {
+        PrewarmLlmConnection();
         var stories = await _repository.GetAllStoriesAsync();
         Stories.Clear();
         foreach (var s in stories)
@@ -1067,6 +1079,7 @@ public partial class MainViewModel : ObservableObject
         if (validTargets.Count == 0) return;
 
         _autoSaveTimer.Stop();
+        CancelBackgroundGlossaryScan();
         var story = SelectedStory;
 
         IsTranslating = true;
@@ -1104,7 +1117,13 @@ public partial class MainViewModel : ObservableObject
 
                 _translatingChapter = chapter;
                 string batchPrefix = isMulti ? $"[{i + 1}/{validTargets.Count}] {chapter.Title} · " : string.Empty;
-                var outcome = await TranslateChapterCoreAsync(story, chapter, forceRetranslate, batchPrefix, _translationCts.Token);
+                var outcome = await TranslateChapterCoreAsync(
+                    story,
+                    chapter,
+                    forceRetranslate,
+                    batchPrefix,
+                    runAutoGlossaryInBackground: !isMulti,
+                    _translationCts.Token);
                 _translatingChapter = null;
 
                 if (outcome.WasCanceled || outcome.HadError)
@@ -1155,11 +1174,64 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
+    private void CancelBackgroundGlossaryScan()
+    {
+        try { _backgroundGlossaryCts?.Cancel(); } catch { }
+        _backgroundGlossaryCts?.Dispose();
+        _backgroundGlossaryCts = null;
+    }
+
+    private void StartBackgroundGlossaryScan(Story story, Chapter chapter)
+    {
+        CancelBackgroundGlossaryScan();
+        var bgCts = new CancellationTokenSource();
+        _backgroundGlossaryCts = bgCts;
+
+        // Snapshot chapter text so immediate user edits after unlock don't race with background scan
+        var snapshot = new Chapter
+        {
+            Id = chapter.Id,
+            StoryId = chapter.StoryId,
+            Ordinal = chapter.Ordinal,
+            Title = chapter.Title,
+            OriginalText = chapter.OriginalText,
+            TranslatedText = chapter.TranslatedText,
+            Status = chapter.Status
+        };
+
+        LastBackgroundGlossaryTask = RunBackgroundGlossaryScanAsync(story, snapshot, bgCts);
+    }
+
+    private async Task RunBackgroundGlossaryScanAsync(Story story, Chapter snapshot, CancellationTokenSource bgCts)
+    {
+        try
+        {
+            var addedTerms = await AutoExtractAndSaveGlossaryAsync(story, snapshot, bgCts.Token);
+            if (!bgCts.IsCancellationRequested && !IsTranslating && addedTerms.Count > 0)
+            {
+                ProgressText = $"แปลเสร็จสิ้น · เพิ่มชื่อเฉพาะเข้า Glossary {addedTerms.Count} คำ";
+            }
+        }
+        catch
+        {
+            // Background auto-glossary is best-effort; never interrupt user workflow.
+        }
+        finally
+        {
+            if (ReferenceEquals(_backgroundGlossaryCts, bgCts))
+            {
+                _backgroundGlossaryCts = null;
+            }
+            bgCts.Dispose();
+        }
+    }
+
     private async Task<(bool AnyChunkTranslated, bool WasCanceled, bool HadError)> TranslateChapterCoreAsync(
         Story story,
         Chapter chapter,
         bool forceRetranslate,
         string batchPrefix,
+        bool runAutoGlossaryInBackground,
         CancellationToken ct)
     {
         if (ReferenceEquals(SelectedChapter, chapter) && !string.IsNullOrWhiteSpace(OriginalText))
@@ -1184,7 +1256,7 @@ public partial class MainViewModel : ObservableObject
         TranslationProgressPercentage = 0;
         StartFakeProgressTimer(0, 100.0);
 
-        var llmClient = LlmClientFactory?.Invoke(_settings) ?? new LlmClient(_settings);
+        var llmClient = CreateLlmClient();
         var pipeline = new TranslationPipeline(_repository, llmClient, _settings);
 
         int lastReportedChunk = 0;
@@ -1257,21 +1329,29 @@ public partial class MainViewModel : ObservableObject
                 chapter.Status == ChapterStatus.Translated &&
                 !ct.IsCancellationRequested)
             {
-                ProgressText = $"{batchPrefix}แปลเสร็จสิ้น · กำลังสแกนชื่อเฉพาะเข้า Glossary อัตโนมัติ...";
-                try
-                {
-                    var addedTerms = await AutoExtractAndSaveGlossaryAsync(story, chapter, ct);
-                    ProgressText = addedTerms.Count > 0
-                        ? $"{batchPrefix}แปลเสร็จสิ้น · เพิ่มชื่อเฉพาะเข้า Glossary {addedTerms.Count} คำ"
-                        : $"{batchPrefix}แปลเสร็จสิ้น";
-                }
-                catch (OperationCanceledException)
-                {
-                    ProgressText = $"{batchPrefix}แปลเสร็จสิ้น (ข้ามการสแกนศัพท์)";
-                }
-                catch
+                if (runAutoGlossaryInBackground)
                 {
                     ProgressText = $"{batchPrefix}แปลเสร็จสิ้น";
+                    StartBackgroundGlossaryScan(story, chapter);
+                }
+                else
+                {
+                    ProgressText = $"{batchPrefix}แปลเสร็จสิ้น · กำลังสแกนชื่อเฉพาะเข้า Glossary อัตโนมัติ...";
+                    try
+                    {
+                        var addedTerms = await AutoExtractAndSaveGlossaryAsync(story, chapter, ct);
+                        ProgressText = addedTerms.Count > 0
+                            ? $"{batchPrefix}แปลเสร็จสิ้น · เพิ่มชื่อเฉพาะเข้า Glossary {addedTerms.Count} คำ"
+                            : $"{batchPrefix}แปลเสร็จสิ้น";
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        ProgressText = $"{batchPrefix}แปลเสร็จสิ้น (ข้ามการสแกนศัพท์)";
+                    }
+                    catch
+                    {
+                        ProgressText = $"{batchPrefix}แปลเสร็จสิ้น";
+                    }
                 }
             }
             else
@@ -1379,7 +1459,7 @@ public partial class MainViewModel : ObservableObject
 
         IsTranslating = true;
         ProgressText = $"กำลังแปลใหม่เฉพาะย่อหน้าที่ {pair.Index}...";
-        var llmClient = new LlmClient(_settings);
+        var llmClient = CreateLlmClient();
         var pipeline = new TranslationPipeline(_repository, llmClient, _settings);
 
         var prevPair = pair.Index > 1 && pair.Index - 2 < Editor.ParagraphPairs.Count
@@ -2362,7 +2442,7 @@ public partial class MainViewModel : ObservableObject
             return Array.Empty<GlossaryEntry>();
         }
 
-        ILlmClient llm = llmClientOverride ?? LlmClientFactory?.Invoke(_settings) ?? new LlmClient(_settings);
+        ILlmClient llm = llmClientOverride ?? CreateLlmClient();
         var extractor = new GlossaryExtractor(llm, _settings);
 
         var existingGlossary = await _repository.GetGlossaryByStoryAsync(story.Id);

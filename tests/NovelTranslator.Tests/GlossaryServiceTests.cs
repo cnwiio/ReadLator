@@ -37,6 +37,11 @@ public class GlossaryServiceTests
 
         var matched = GlossaryService.FindMatchingEntries("A caterpillar crawled across the leaf.", entries);
         Assert.Empty(matched);
+
+        // Should still match a later whole-word occurrence after an earlier substring miss
+        var matchedLater = GlossaryService.FindMatchingEntries("A caterpillar crawled beside the Cat.", entries);
+        Assert.Single(matchedLater);
+        Assert.Equal("cat", matchedLater[0].SourceTerm);
     }
 
     [Fact]

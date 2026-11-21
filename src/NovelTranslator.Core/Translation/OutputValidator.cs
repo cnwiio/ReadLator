@@ -36,6 +36,8 @@ public class OutputValidator
         "Here is the polished"
     };
 
+    private static readonly Regex ThinkTagRegex = new(@"<think>[\s\S]*?</think>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     /// <summary>
     /// ตัดคำเกริ่น แท็กคิดวิเคราะห์ (<think>) และ Markdown โค้ดบล็อกที่ AI แอบใส่มา
     /// </summary>
@@ -47,7 +49,7 @@ public class OutputValidator
 
         if (stripThinkTags)
         {
-            text = Regex.Replace(text, @"<think>[\s\S]*?</think>", string.Empty, RegexOptions.IgnoreCase).Trim();
+            text = ThinkTagRegex.Replace(text, string.Empty).Trim();
             int closeThinkIdx = text.LastIndexOf("</think>", StringComparison.OrdinalIgnoreCase);
             if (closeThinkIdx >= 0)
             {

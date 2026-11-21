@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -14,20 +16,124 @@ namespace NovelTranslator.Core.Llm;
 
 public class LlmClient : ILlmClient
 {
+    private static readonly SocketsHttpHandler SharedHandler = CreateSharedHandler();
+    private static readonly HttpClient SharedHttpClient = new(SharedHandler, disposeHandler: false)
+    {
+        Timeout = Timeout.InfiniteTimeSpan
+    };
+
     private readonly HttpClient _httpClient;
     private readonly AppSettings _settings;
 
     public LlmClient(AppSettings settings, HttpClient? httpClient = null)
     {
         _settings = settings;
-        if (httpClient == null)
+        _httpClient = httpClient ?? SharedHttpClient;
+    }
+
+    internal HttpClient HttpClientInstance => _httpClient;
+
+    private static SocketsHttpHandler CreateSharedHandler()
+    {
+        return new SocketsHttpHandler
         {
-            int timeoutSeconds = Math.Clamp(_settings.RequestTimeoutSeconds > 0 ? _settings.RequestTimeoutSeconds : 300, 10, 3600);
-            _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(timeoutSeconds) }; // เผื่อโมเดลขนาดใหญ่ประมวลผลนาน
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
+            AutomaticDecompression = DecompressionMethods.All,
+            KeepAlivePingPolicy = HttpKeepAlivePingPolicy.Always,
+            KeepAlivePingDelay = TimeSpan.FromSeconds(30),
+            KeepAlivePingTimeout = TimeSpan.FromSeconds(10),
+            ConnectTimeout = TimeSpan.FromSeconds(15),
+            EnableMultipleHttp2Connections = true,
+            ConnectCallback = ConnectFastAsync
+        };
+    }
+
+    private static async ValueTask<Stream> ConnectFastAsync(
+        SocketsHttpConnectionContext context,
+        CancellationToken cancellationToken)
+    {
+        string host = context.DnsEndPoint.Host;
+        int port = context.DnsEndPoint.Port;
+
+        // On Windows, localhost often tries ::1 first and stalls before falling back to 127.0.0.1
+        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                return await ConnectSocketAsync(new IPEndPoint(IPAddress.Loopback, port), cancellationToken);
+            }
+            catch (SocketException)
+            {
+                return await ConnectSocketAsync(new IPEndPoint(IPAddress.IPv6Loopback, port), cancellationToken);
+            }
         }
-        else
+
+        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        try
         {
-            _httpClient = httpClient;
+            await socket.ConnectAsync(host, port, cancellationToken);
+            return new NetworkStream(socket, ownsSocket: true);
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
+    private static async ValueTask<Stream> ConnectSocketAsync(IPEndPoint endPoint, CancellationToken cancellationToken)
+    {
+        var socket = new Socket(endPoint.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        try
+        {
+            await socket.ConnectAsync(endPoint, cancellationToken);
+            return new NetworkStream(socket, ownsSocket: true);
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
+    private TimeSpan GetRequestTimeout()
+    {
+        int timeoutSeconds = Math.Clamp(_settings.RequestTimeoutSeconds > 0 ? _settings.RequestTimeoutSeconds : 300, 10, 3600);
+        return TimeSpan.FromSeconds(timeoutSeconds);
+    }
+
+    private static HttpRequestMessage CreateRequest(HttpMethod method, string url)
+    {
+        return new HttpRequestMessage(method, url)
+        {
+            Version = HttpVersion.Version20,
+            VersionPolicy = HttpVersionPolicy.RequestVersionOrLower
+        };
+    }
+
+    /// <summary>
+    /// Pre-warms DNS/TCP/TLS connection pool silently (0 tokens, 0 VRAM impact).
+    /// </summary>
+    public async Task PrewarmConnectionAsync(CancellationToken cancellationToken = default)
+    {
+        string baseUrl = (_settings.BaseUrl ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(baseUrl) || !Uri.TryCreate(baseUrl, UriKind.Absolute, out _))
+        {
+            return;
+        }
+
+        try
+        {
+            string url = GetModelsUrl();
+            using var request = CreateRequest(HttpMethod.Head, url);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+            using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token);
+        }
+        catch
+        {
+            // Silent best-effort warmup; real errors surface when the user initiates a request.
         }
     }
 
@@ -117,10 +223,8 @@ public class LlmClient : ILlmClient
         var requestBody = BuildRequestPayload(targetModel, messages, temperature);
 
         string json = JsonSerializer.Serialize(requestBody);
-        using var request = new HttpRequestMessage(HttpMethod.Post, url)
-        {
-            Content = new StringContent(json, Encoding.UTF8, "application/json")
-        };
+        using var request = CreateRequest(HttpMethod.Post, url);
+        request.Content = new StringContent(json, Encoding.UTF8, "application/json");
         ApplyHeaders(request);
 
         using HttpResponseMessage response = await SendChatRequestAsync(request, url, json, cancellationToken);
@@ -141,16 +245,16 @@ public class LlmClient : ILlmClient
             if (line == null) break;
             if (string.IsNullOrWhiteSpace(line)) continue;
 
-            line = line.Trim();
-            if (line.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            ReadOnlySpan<char> span = line.AsSpan().Trim();
+            if (span.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
             {
-                string data = line.Substring(5).Trim();
-                if (data == "[DONE]") break;
+                ReadOnlySpan<char> dataSpan = span.Slice(5).Trim();
+                if (dataSpan.Equals("[DONE]", StringComparison.Ordinal)) break;
 
                 string? chunkText = null;
                 try
                 {
-                    using var doc = JsonDocument.Parse(data);
+                    using var doc = JsonDocument.Parse(dataSpan.ToString());
                     if (doc.RootElement.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0)
                     {
                         var delta = choices[0].GetProperty("delta");
@@ -179,15 +283,17 @@ public class LlmClient : ILlmClient
         string json,
         CancellationToken cancellationToken)
     {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(GetRequestTimeout());
         try
         {
-            return await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            return await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token);
         }
         catch (HttpRequestException ex)
         {
             throw new Exception($"{FormatConnectionError(ex)}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{json}", ex);
         }
-        catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
             throw new Exception($"การเชื่อมต่อไปยัง AI หมดเวลา (Timeout)\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{json}", ex);
         }
@@ -196,7 +302,7 @@ public class LlmClient : ILlmClient
     public async Task<List<ModelInfo>> GetModelsAsync(CancellationToken cancellationToken = default)
     {
         string url = GetModelsUrl();
-        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        using var request = CreateRequest(HttpMethod.Get, url);
         ApplyHeaders(request);
 
         using HttpResponseMessage response = await SendModelsRequestAsync(request, cancellationToken);
@@ -227,13 +333,19 @@ public class LlmClient : ILlmClient
 
     private async Task<HttpResponseMessage> SendModelsRequestAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(GetRequestTimeout());
         try
         {
-            return await _httpClient.SendAsync(request, cancellationToken);
+            return await _httpClient.SendAsync(request, timeoutCts.Token);
         }
         catch (HttpRequestException ex)
         {
             throw new Exception(FormatConnectionError(ex), ex);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new Exception("การเชื่อมต่อไปยัง AI หมดเวลา (Timeout)", ex);
         }
     }
 

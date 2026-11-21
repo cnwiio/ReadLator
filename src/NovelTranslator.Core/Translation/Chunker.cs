@@ -7,12 +7,26 @@ namespace NovelTranslator.Core.Translation;
 
 public class Chunker
 {
-    private static readonly char[] WordSeparators = new[] { ' ', '\t', '\r', '\n' };
-
     public static int EstimateWordCount(string text)
     {
         if (string.IsNullOrWhiteSpace(text)) return 0;
-        return text.Split(WordSeparators, StringSplitOptions.RemoveEmptyEntries).Length;
+
+        int count = 0;
+        bool inWord = false;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+            {
+                inWord = false;
+            }
+            else if (!inWord)
+            {
+                inWord = true;
+                count++;
+            }
+        }
+        return count;
     }
 
     /// <summary>

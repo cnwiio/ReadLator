@@ -75,4 +75,15 @@ public class ChunkerTests
         Assert.Single(chunks);
         Assert.Equal(text, chunks[0]);
     }
+
+    [Theory]
+    [InlineData("", 0)]
+    [InlineData("   \t\r\n  ", 0)]
+    [InlineData("hello", 1)]
+    [InlineData("  hello   world\tfoo\r\nbar  ", 4)]
+    [InlineData("สวัสดี ชาวโลก\nบรรทัดใหม่", 3)]
+    public void EstimateWordCount_MatchesWhitespaceSeparatedTokens(string input, int expected)
+    {
+        Assert.Equal(expected, Chunker.EstimateWordCount(input));
+    }
 }

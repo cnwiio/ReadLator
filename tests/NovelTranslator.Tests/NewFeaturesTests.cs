@@ -722,14 +722,99 @@ public class NewFeaturesTests : IDisposable
         Assert.True(openGlossaryFallbackCalled);
     }
 
+    [Fact]
+    public async Task StartTranslationAsync_SingleChapter_RunsAutoGlossaryInBackgroundWithoutBlockingUi()
+    {
+        var story = new Story { Title = "Bg Glossary Story" };
+        story.Id = await _repository.InsertStoryAsync(story);
+
+        var ch1 = new Chapter { StoryId = story.Id, Ordinal = 1, Title = "ตอนที่ 1", OriginalText = "Arthur entered Valoria.", Status = ChapterStatus.NotTranslated };
+        ch1.Id = await _repository.InsertChapterAsync(ch1);
+
+        var glossaryEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseGlossary = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fakeLlm = new GatedQueueLlmClient(
+            _ => Task.FromResult("อาเธอร์เข้าสู่วาโลเรีย"),
+            async _ =>
+            {
+                glossaryEntered.TrySetResult();
+                await releaseGlossary.Task;
+                return "[{\"source\":\"Valoria\",\"target\":\"วาโลเรีย\",\"category\":\"Location\",\"notes\":\"เมือง\"}]";
+            });
+
+        var vm = new MainViewModel(new AppSettings { EnableAutoGlossaryScan = true }, _database, deferInitialLoad: true)
+        {
+            LlmClientFactory = _ => fakeLlm
+        };
+        vm.SelectedStory = story;
+        await Task.Delay(150);
+
+        // Single-chapter translate should complete and unlock UI while glossary call is still gated
+        await vm.StartTranslationAsync();
+        Assert.False(vm.IsTranslating);
+        Assert.Equal("อาเธอร์เข้าสู่วาโลเรีย", vm.TranslatedText);
+
+        await glossaryEntered.Task;
+        Assert.False(vm.IsTranslating);
+
+        releaseGlossary.TrySetResult();
+        Assert.NotNull(vm.LastBackgroundGlossaryTask);
+        await vm.LastBackgroundGlossaryTask!;
+
+        var glossary = await _repository.GetGlossaryByStoryAsync(story.Id);
+        Assert.Contains(glossary, g => g.SourceTerm == "Valoria" && g.TargetTerm == "วาโลเรีย");
+        Assert.True(vm.HasAutoGlossaryNotification);
+    }
+
+    [Fact]
+    public async Task StartTranslationAsync_BatchChapters_RunsAutoGlossarySequentiallySoNextChapterGetsNewTerms()
+    {
+        var story = new Story { Title = "Batch Glossary Story" };
+        story.Id = await _repository.InsertStoryAsync(story);
+
+        var ch1 = new Chapter { StoryId = story.Id, Ordinal = 1, Title = "ตอนที่ 1", OriginalText = "Arthur reached Valoria.", Status = ChapterStatus.NotTranslated };
+        var ch2 = new Chapter { StoryId = story.Id, Ordinal = 2, Title = "ตอนที่ 2", OriginalText = "Valoria stood silent.", Status = ChapterStatus.NotTranslated };
+        ch1.Id = await _repository.InsertChapterAsync(ch1);
+        ch2.Id = await _repository.InsertChapterAsync(ch2);
+
+        var recordedPrompts = new List<string>();
+        var fakeLlm = new GatedQueueLlmClient(
+            (msgs, _) => { recordedPrompts.Add(string.Join("\n", msgs.Select(m => m.Content))); return Task.FromResult("อาเธอร์มาถึงวาโลเรีย"); },
+            (msgs, _) => { recordedPrompts.Add(string.Join("\n", msgs.Select(m => m.Content))); return Task.FromResult("[{\"source\":\"Valoria\",\"target\":\"วาโลเรีย\",\"category\":\"Location\",\"notes\":\"เมือง\"}]"); },
+            (msgs, _) => { recordedPrompts.Add(string.Join("\n", msgs.Select(m => m.Content))); return Task.FromResult("วาโลเรียเงียบสงัด"); },
+            (msgs, _) => { recordedPrompts.Add(string.Join("\n", msgs.Select(m => m.Content))); return Task.FromResult("[]"); });
+
+        var vm = new MainViewModel(new AppSettings { EnableAutoGlossaryScan = true }, _database, deferInitialLoad: true)
+        {
+            LlmClientFactory = _ => fakeLlm
+        };
+        vm.SelectedStory = story;
+        await Task.Delay(150);
+
+        vm.Chapters[0].IsSelected = true;
+        vm.Chapters[1].IsSelected = true;
+        vm.NotifyChapterSelectionChanged();
+
+        await vm.StartTranslationAsync();
+
+        Assert.Equal(4, fakeLlm.CallCount);
+        Assert.Contains("Valoria => วาโลเรีย", recordedPrompts[2]);
+    }
+
     private sealed class GatedQueueLlmClient : ILlmClient
     {
-        private readonly Queue<Func<CancellationToken, Task<string>>> _handlers;
+        private readonly Queue<Func<IEnumerable<ChatMessage>, CancellationToken, Task<string>>> _handlers;
         public int CallCount { get; private set; }
 
         public GatedQueueLlmClient(params Func<CancellationToken, Task<string>>[] handlers)
         {
-            _handlers = new Queue<Func<CancellationToken, Task<string>>>(handlers);
+            _handlers = new Queue<Func<IEnumerable<ChatMessage>, CancellationToken, Task<string>>>(
+                handlers.Select(h => (Func<IEnumerable<ChatMessage>, CancellationToken, Task<string>>)((_, ct) => h(ct))));
+        }
+
+        public GatedQueueLlmClient(params Func<IEnumerable<ChatMessage>, CancellationToken, Task<string>>[] handlers)
+        {
+            _handlers = new Queue<Func<IEnumerable<ChatMessage>, CancellationToken, Task<string>>>(handlers);
         }
 
         public Task<(bool Success, string Message)> TestConnectionAsync(CancellationToken cancellationToken = default)
@@ -745,7 +830,7 @@ public class NewFeaturesTests : IDisposable
         {
             CallCount++;
             string reply = _handlers.Count > 0
-                ? await _handlers.Dequeue()(cancellationToken)
+                ? await _handlers.Dequeue()(messages, cancellationToken)
                 : string.Empty;
             yield return reply;
         }

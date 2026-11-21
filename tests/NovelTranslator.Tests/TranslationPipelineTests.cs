@@ -482,6 +482,104 @@ public class TranslationPipelineTests : IDisposable
         Assert.Equal("สวัสดีชาวโลก (ขัดเกลาแล้ว)", chapter.TranslatedText);
     }
 
+    [Fact]
+    public void LlmClient_ReusesSharedHttpClientAcrossInstances()
+    {
+        var c1 = new LlmClient(new AppSettings { BaseUrl = "http://localhost:11434/v1" });
+        var c2 = new LlmClient(new AppSettings { BaseUrl = "https://api.openai.com/v1" });
+
+        Assert.Same(c1.HttpClientInstance, c2.HttpClientInstance);
+    }
+
+    [Fact]
+    public async Task LlmClient_PrewarmConnectionAsync_SilentlyHandlesEmptyOrInvalidUrl()
+    {
+        var emptyClient = new LlmClient(new AppSettings { BaseUrl = "" });
+        var invalidClient = new LlmClient(new AppSettings { BaseUrl = "not-a-valid-url" });
+
+        await emptyClient.PrewarmConnectionAsync();
+        await invalidClient.PrewarmConnectionAsync();
+    }
+
+    [Fact]
+    public async Task TranslateChapterAsync_OverlappedSave_PersistsCompletedChunkWhenNextChunkCancels()
+    {
+        var story = new Story { Title = "Cancel Overlap Story" };
+        story.Id = await _repository.InsertStoryAsync(story);
+
+        var chapter = new Chapter
+        {
+            StoryId = story.Id,
+            Ordinal = 1,
+            Title = "Ch 1",
+            OriginalText = "First paragraph here.\n\nSecond paragraph here."
+        };
+        chapter.Id = await _repository.InsertChapterAsync(chapter);
+
+        using var cts = new CancellationTokenSource();
+        var settings = new AppSettings { MaxChunkWords = 3 };
+        var llm = new CancelOnSecondCallLlmClient("ย่อหน้าหนึ่งเสร็จแล้ว", cts);
+        var pipeline = new TranslationPipeline(_repository, llm, settings);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            pipeline.TranslateChapterAsync(story, chapter, new Progress<TranslationProgressInfo>(), cancellationToken: cts.Token));
+
+        var dbChunks = await _repository.GetChunksByChapterAsync(chapter.Id);
+        Assert.True(dbChunks[0].IsCompleted);
+        Assert.Equal("ย่อหน้าหนึ่งเสร็จแล้ว", dbChunks[0].TranslatedText);
+        Assert.False(dbChunks[1].IsCompleted);
+
+        var dbChapter = await _repository.GetChapterByIdAsync(chapter.Id);
+        Assert.Equal("ย่อหน้าหนึ่งเสร็จแล้ว", dbChapter!.TranslatedText);
+
+        var fts = await _repository.SearchFtsAsync(story.Id, "ย่อหน้าหนึ่งเสร็จแล้ว");
+        Assert.Contains(fts, r => r.ChapterId == chapter.Id);
+    }
+
+    private sealed class CancelOnSecondCallLlmClient : ILlmClient
+    {
+        private readonly string _firstReply;
+        private readonly CancellationTokenSource _cts;
+        private int _calls;
+
+        public CancelOnSecondCallLlmClient(string firstReply, CancellationTokenSource cts)
+        {
+            _firstReply = firstReply;
+            _cts = cts;
+        }
+
+        public IAsyncEnumerable<string> StreamChatAsync(
+            IEnumerable<ChatMessage> messages,
+            float temperature,
+            CancellationToken cancellationToken = default)
+            => StreamChatAsync(messages, temperature, null, cancellationToken);
+
+        public async IAsyncEnumerable<string> StreamChatAsync(
+            IEnumerable<ChatMessage> messages,
+            float temperature,
+            string? modelOverride,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            _calls++;
+            if (_calls == 1)
+            {
+                await Task.CompletedTask;
+                yield return _firstReply;
+                yield break;
+            }
+
+            _cts.Cancel();
+            cancellationToken.ThrowIfCancellationRequested();
+            yield break;
+        }
+
+        public Task<List<ModelInfo>> GetModelsAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(new List<ModelInfo>());
+
+        public Task<(bool Success, string Message)> TestConnectionAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult((true, "OK"));
+    }
+
     private sealed class QueueLlmClient : ILlmClient
     {
         private readonly Queue<string> _responses;

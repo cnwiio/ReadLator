@@ -29,8 +29,7 @@ public class GlossaryService
 
             if (useWordBoundary)
             {
-                string pattern = @"\b" + Regex.Escape(term) + @"\b";
-                if (Regex.IsMatch(chunkText, pattern, RegexOptions.IgnoreCase))
+                if (ContainsWholeWordIgnoreCase(chunkText, term))
                 {
                     matched.Add(entry);
                 }
@@ -45,6 +44,26 @@ public class GlossaryService
     }
 
     private static bool IsAsciiWordChar(char c) => char.IsAsciiLetterOrDigit(c) || c == '_';
+
+    private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+    private static bool ContainsWholeWordIgnoreCase(string text, string term)
+    {
+        int startIndex = 0;
+        while (startIndex <= text.Length - term.Length)
+        {
+            int idx = text.IndexOf(term, startIndex, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return false;
+
+            bool leftOk = idx == 0 || !IsWordChar(text[idx - 1]);
+            int afterIdx = idx + term.Length;
+            bool rightOk = afterIdx == text.Length || !IsWordChar(text[afterIdx]);
+            if (leftOk && rightOk) return true;
+
+            startIndex = idx + 1;
+        }
+        return false;
+    }
 
     /// <summary>
     /// ส่งออกรายการ Glossary เป็นไฟล์ CSV
