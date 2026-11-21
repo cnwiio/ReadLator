@@ -153,6 +153,12 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     private string _polishModelName = string.Empty;
 
+    [ObservableProperty]
+    private int _reasoningEffortIndex;
+
+    [ObservableProperty]
+    private int _polishReasoningEffortIndex = (int)ReasoningEffortMode.Auto;
+
     // หมวดการตั้งค่าหลัก (0: AI, 1: Prompts & Pipeline, 2: Shortkeys, 3: System)
     [ObservableProperty]
     private int _selectedCategoryIndex;
@@ -441,6 +447,12 @@ public partial class SettingsViewModel : ObservableObject
         EnableAutoGlossaryScan = settings.EnableAutoGlossaryScan;
         EnablePolishMode = settings.EnablePolishMode;
         PolishModelName = settings.PolishModelName ?? string.Empty;
+        ReasoningEffortIndex = Enum.IsDefined(typeof(ReasoningEffortMode), settings.ReasoningEffort)
+            ? (int)settings.ReasoningEffort
+            : (int)ReasoningEffortMode.Off;
+        PolishReasoningEffortIndex = Enum.IsDefined(typeof(ReasoningEffortMode), settings.PolishReasoningEffort)
+            ? (int)settings.PolishReasoningEffort
+            : (int)ReasoningEffortMode.Auto;
         CommitTypedModelNames();
 
         _isInitializing = false;
@@ -477,6 +489,8 @@ public partial class SettingsViewModel : ObservableObject
         RequestTimeoutSeconds = 300;
         MaxChunkWords = 600;
         MaxParallelChapters = 1;
+        ReasoningEffortIndex = (int)ReasoningEffortMode.Off;
+        PolishReasoningEffortIndex = (int)ReasoningEffortMode.Auto;
     }
 
     [RelayCommand]
@@ -781,6 +795,12 @@ public partial class SettingsViewModel : ObservableObject
         target.EnableAutoGlossaryScan = EnableAutoGlossaryScan;
         target.EnablePolishMode = EnablePolishMode;
         target.PolishModelName = PolishModelName?.Trim() ?? string.Empty;
+        target.ReasoningEffort = Enum.IsDefined(typeof(ReasoningEffortMode), ReasoningEffortIndex)
+            ? (ReasoningEffortMode)ReasoningEffortIndex
+            : ReasoningEffortMode.Off;
+        target.PolishReasoningEffort = Enum.IsDefined(typeof(ReasoningEffortMode), PolishReasoningEffortIndex)
+            ? (ReasoningEffortMode)PolishReasoningEffortIndex
+            : ReasoningEffortMode.Auto;
 
         // บันทึก Shortkeys
         target.Shortkeys.TranslateKey = TranslateKey;

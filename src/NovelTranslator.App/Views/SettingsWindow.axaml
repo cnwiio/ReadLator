@@ -169,6 +169,20 @@
                                               HorizontalAlignment="Stretch" />
                                 </Grid>
 
+                                <Grid ColumnDefinitions="136, *">
+                                    <TextBlock Text="โหมดคิดวิเคราะห์ (แปล)" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Top" Margin="0,7,0,0" />
+                                    <StackPanel Grid.Column="1" Spacing="4">
+                                        <ComboBox SelectedIndex="{Binding ReasoningEffortIndex}" Height="32" HorizontalAlignment="Stretch">
+                                            <ComboBoxItem Content="ปิดการคิดซ่อน — เร็วที่สุด (Off)" />
+                                            <ComboBoxItem Content="อัตโนมัติตามโมเดล (Auto)" />
+                                            <ComboBoxItem Content="คิดระดับต่ำ (Low)" />
+                                            <ComboBoxItem Content="คิดระดับกลาง (Medium)" />
+                                        </ComboBox>
+                                        <TextBlock Text="แนะนำ 'ปิด (Off)' เพื่อแสดงคำแปลแรกภายใน &lt;1 วินาทีบนโมเดลสาย Reasoning"
+                                                   FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Grid>
+
                                 <Separator Background="{DynamicResource BorderSubtleBrush}" Margin="0,4" />
                                 <StackPanel Spacing="12">
                                     <Grid ColumnDefinitions="*, Auto">
@@ -189,6 +203,20 @@
                                                   Height="32" VerticalContentAlignment="Center"
                                                   PlaceholderText="เลือก หรือพิมพ์ชื่อโมเดล (เว้นว่างเพื่อใช้โมเดลหลัก)"
                                                   HorizontalAlignment="Stretch" />
+                                    </Grid>
+
+                                    <Grid ColumnDefinitions="136, *" IsVisible="{Binding EnablePolishMode}">
+                                        <TextBlock Text="โหมดคิด (เกลาคำ)" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Top" Margin="0,7,0,0" />
+                                        <StackPanel Grid.Column="1" Spacing="4">
+                                            <ComboBox SelectedIndex="{Binding PolishReasoningEffortIndex}" Height="32" HorizontalAlignment="Stretch">
+                                                <ComboBoxItem Content="ปิดการคิดซ่อน — เร็วที่สุด (Off)" />
+                                                <ComboBoxItem Content="อัตโนมัติตามโมเดล (Auto)" />
+                                                <ComboBoxItem Content="คิดระดับต่ำ (Low)" />
+                                                <ComboBoxItem Content="คิดระดับกลาง (Medium)" />
+                                            </ComboBox>
+                                            <TextBlock Text="แนะนำ 'อัตโนมัติ (Auto)' เพื่อให้เกลาสำนวนลึกหลังมีร่างแปลให้อ่านครบทั้งตอนแล้ว"
+                                                       FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
+                                        </StackPanel>
                                     </Grid>
                                 </StackPanel>
                             </StackPanel>

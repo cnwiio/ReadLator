@@ -79,7 +79,8 @@ public class AuditProOptVerificationTests : IDisposable
         Assert.Equal(ChapterStatus.Translated, chLocal.Status);
         Assert.Equal(new string?[] { null, null, "polish-llm", "polish-llm" }, localClient.RecordedModelOverrides);
 
-        // Cloud Custom backend keeps per-chunk interleaved pass order
+        // Cloud Custom backend & single-model Polish also use unified Two-Pass Polish (>= 2 chunks)
+        // so the user gets a fast full-chapter draft first before deep-thinking polish runs.
         var chCloud = new Chapter
         {
             StoryId = story.Id,
@@ -99,13 +100,42 @@ public class AuditProOptVerificationTests : IDisposable
         };
         var cloudClient = new RecordingQueueLlmClient(
             "ร่างสาม",
-            "เกลาสาม",
             "ร่างสี่",
+            "เกลาสาม",
             "เกลาสี");
         var cloudPipeline = new TranslationPipeline(_repository, cloudClient, cloudSettings);
 
         await cloudPipeline.TranslateChapterAsync(story, chCloud, new Progress<TranslationProgressInfo>());
-        Assert.Equal(new string?[] { null, "polish-llm", null, "polish-llm" }, cloudClient.RecordedModelOverrides);
+        Assert.Equal("เกลาสาม\n\nเกลาสี", chCloud.TranslatedText);
+        Assert.Equal(new string?[] { null, null, "polish-llm", "polish-llm" }, cloudClient.RecordedModelOverrides);
+
+        var chSingleModel = new Chapter
+        {
+            StoryId = story.Id,
+            Ordinal = 3,
+            Title = "Ch SameModel",
+            OriginalText = "Fifth chunk epsilon.\n\nSixth chunk zeta."
+        };
+        chSingleModel.Id = await _repository.InsertChapterAsync(chSingleModel);
+
+        var sameModelSettings = new AppSettings
+        {
+            Backend = BackendType.LmStudio,
+            ModelName = "google/gemma-4-e4b",
+            PolishModelName = "",
+            EnablePolishMode = true,
+            MaxChunkWords = 3
+        };
+        var sameModelClient = new RecordingQueueLlmClient(
+            "ร่างห้า",
+            "ร่างหก",
+            "เกลาห้า",
+            "เกลาหก");
+        var sameModelPipeline = new TranslationPipeline(_repository, sameModelClient, sameModelSettings);
+
+        await sameModelPipeline.TranslateChapterAsync(story, chSingleModel, new Progress<TranslationProgressInfo>());
+        Assert.Equal("เกลาห้า\n\nเกลาหก", chSingleModel.TranslatedText);
+        Assert.Equal(new string?[] { null, null, null, null }, sameModelClient.RecordedModelOverrides);
     }
 
     [Fact]

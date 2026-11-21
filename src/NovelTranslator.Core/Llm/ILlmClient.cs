@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
+using NovelTranslator.Core.Settings;
 
 namespace NovelTranslator.Core.Llm;
 
@@ -45,6 +46,14 @@ public interface ILlmClient
         string? modelOverride,
         CancellationToken cancellationToken = default)
         => StreamChatAsync(messages, temperature, cancellationToken);
+
+    IAsyncEnumerable<string> StreamChatAsync(
+        IEnumerable<ChatMessage> messages,
+        float temperature,
+        string? modelOverride,
+        ReasoningEffortMode? reasoningEffortOverride,
+        CancellationToken cancellationToken = default)
+        => StreamChatAsync(messages, temperature, modelOverride, cancellationToken);
 
     Task<List<ModelInfo>> GetModelsAsync(CancellationToken cancellationToken = default);
 

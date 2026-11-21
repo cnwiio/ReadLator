@@ -101,7 +101,13 @@ public class TranslationPipeline
             return false;
         }
 
-        var allGlossary = await _repository.GetGlossaryByStoryAsync(story.Id);
+        var glossaryTask = _repository.GetGlossaryByStoryAsync(story.Id);
+        Task<Chapter?> prevChapterTask = (_settings.EnableCrossChapterContext && _settings.ContextParagraphCount > 0)
+            ? _repository.GetPreviousTranslatedChapterAsync(story.Id, chapter.Ordinal)
+            : Task.FromResult<Chapter?>(null);
+
+        await Task.WhenAll(glossaryTask, prevChapterTask);
+        var allGlossary = glossaryTask.Result;
 
         // ตั้งสถานะเป็นกำลังแปล
         chapter.Status = ChapterStatus.Translating;
@@ -111,21 +117,15 @@ public class TranslationPipeline
         string? previousTranslationContext = null;
 
         // เชื่อมโยงบริบทข้ามตอน (Cross-Chapter Continuity): ถ้าชิ้นแรกยังไม่มีบริบท ดึงตอนก่อนหน้าที่แปลแล้วมาต่อทันที
-        if (_settings.EnableCrossChapterContext && _settings.ContextParagraphCount > 0)
+        var prevChapter = prevChapterTask.Result;
+        if (prevChapter != null && !string.IsNullOrWhiteSpace(prevChapter.OriginalText) && !string.IsNullOrWhiteSpace(prevChapter.TranslatedText))
         {
-            var prevChapter = await _repository.GetPreviousTranslatedChapterAsync(story.Id, chapter.Ordinal);
-            if (prevChapter != null && !string.IsNullOrWhiteSpace(prevChapter.OriginalText) && !string.IsNullOrWhiteSpace(prevChapter.TranslatedText))
-            {
-                previousSourceContext = GetLastParagraphs(prevChapter.OriginalText, _settings.ContextParagraphCount);
-                previousTranslationContext = GetLastParagraphs(prevChapter.TranslatedText, _settings.ContextParagraphCount);
-            }
+            previousSourceContext = GetLastParagraphs(prevChapter.OriginalText, _settings.ContextParagraphCount);
+            previousTranslationContext = GetLastParagraphs(prevChapter.TranslatedText, _settings.ContextParagraphCount);
         }
 
         string? initialPreviousTranslationContext = previousTranslationContext;
         bool useTwoPassPolish = _settings.EnablePolishMode
-            && _settings.Backend != BackendType.Custom
-            && !string.IsNullOrWhiteSpace(_settings.PolishModelName)
-            && !string.Equals(_settings.PolishModelName.Trim(), (_settings.ModelName ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase)
             && chunks.Count(c => !c.IsCompleted || string.IsNullOrWhiteSpace(c.TranslatedText)) >= 2;
 
         Task? pendingSaveTask = null;
@@ -304,7 +304,7 @@ public class TranslationPipeline
                 _settings.PovMode);
 
             var sb = new StringBuilder();
-            await foreach (var delta in _llmClient.StreamChatAsync(messages, attemptTemp, cancellationToken))
+            await foreach (var delta in _llmClient.StreamChatAsync(messages, attemptTemp, null, _settings.ReasoningEffort, cancellationToken))
             {
                 sb.Append(delta);
             }
@@ -350,7 +350,7 @@ public class TranslationPipeline
             try
             {
                 var polishSb = new StringBuilder();
-                await foreach (var delta in _llmClient.StreamChatAsync(polishMessages, _settings.Temperature, polishModel, cancellationToken))
+                await foreach (var delta in _llmClient.StreamChatAsync(polishMessages, _settings.Temperature, polishModel, _settings.PolishReasoningEffort, cancellationToken))
                 {
                     polishSb.Append(delta);
                 }
@@ -389,55 +389,95 @@ public class TranslationPipeline
         bool preserveExistingTranslation,
         List<string> appendedParts,
         IProgress<TranslationProgressInfo> progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ReasoningEffortMode? reasoningEffortOverride = null)
     {
         var chunkSb = new StringBuilder();
         long lastReportTick = Environment.TickCount64 - 80;
+        long lastThinkingTick = Environment.TickCount64 - 120;
         bool isWordByWord = _settings.TranslationAppearance == TranslationAppearanceMode.WordByWord;
         int wordCount = 0;
         bool inWord = false;
+        bool hasContentDelta = false;
 
-        await foreach (var delta in _llmClient.StreamChatAsync(messages, temperature, modelOverride, cancellationToken))
+        LlmClient? concreteClient = _llmClient as LlmClient;
+        Action<int>? prevReasoningHandler = concreteClient?.OnReasoningProgress;
+        if (concreteClient != null)
         {
-            chunkSb.Append(delta);
-            bool hasNewline = false;
-            for (int j = 0; j < delta.Length; j++)
+            concreteClient.OnReasoningProgress = thinkingCount =>
             {
-                char c = delta[j];
-                if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+                prevReasoningHandler?.Invoke(thinkingCount);
+                if (hasContentDelta) return;
+
+                long now = Environment.TickCount64;
+                if (now - lastThinkingTick >= 120)
                 {
-                    inWord = false;
-                    if (c == '\n') hasNewline = true;
+                    lastThinkingTick = now;
+                    progress.Report(new TranslationProgressInfo
+                    {
+                        CurrentChunkIndex = chunkIndex + 1,
+                        TotalChunks = chunks.Count,
+                        StatusMessage = $"{statusPrefix} (AI กำลังคิดวิเคราะห์ {thinkingCount} โทเค็น)..."
+                    });
                 }
-                else if (!inWord)
+            };
+        }
+
+        try
+        {
+            await foreach (var delta in _llmClient.StreamChatAsync(messages, temperature, modelOverride, reasoningEffortOverride, cancellationToken))
+            {
+                if (!string.IsNullOrEmpty(delta))
                 {
-                    inWord = true;
-                    wordCount++;
+                    hasContentDelta = true;
+                }
+                chunkSb.Append(delta);
+                bool hasNewline = false;
+                for (int j = 0; j < delta.Length; j++)
+                {
+                    char c = delta[j];
+                    if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+                    {
+                        inWord = false;
+                        if (c == '\n') hasNewline = true;
+                    }
+                    else if (!inWord)
+                    {
+                        inWord = true;
+                        wordCount++;
+                    }
+                }
+
+                long now = Environment.TickCount64;
+                if (now - lastReportTick >= 80 || hasNewline)
+                {
+                    lastReportTick = now;
+                    string currentText = isWordByWord ? chunkSb.ToString() : string.Empty;
+                    string liveCombined = isWordByWord
+                        ? (preserveExistingTranslation
+                            ? (currentText.Length == 0
+                                ? chapter.TranslatedText
+                                : string.Join("\n\n", appendedParts.Concat(new[] { OutputValidator.CleanPreamble(currentText, _settings.StripThinkTags, _settings.CustomStripPrefixes) })))
+                            : BuildCombinedTextSoFar(chunks, chunkIndex, currentText, _settings.StripThinkTags, _settings.CustomStripPrefixes))
+                        : string.Empty;
+                    progress.Report(new TranslationProgressInfo
+                    {
+                        CurrentChunkIndex = chunkIndex + 1,
+                        TotalChunks = chunks.Count,
+                        StreamingDelta = isWordByWord ? delta : string.Empty,
+                        FullCurrentChunkText = currentText,
+                        CombinedTranslatedTextSoFar = liveCombined,
+                        StreamedWordCount = wordCount,
+                        StatusMessage = $"{statusPrefix} (สตรีมสด {wordCount} คำ)..."
+                    });
                 }
             }
-
-            long now = Environment.TickCount64;
-            if (now - lastReportTick >= 80 || hasNewline)
+        }
+        finally
+        {
+            if (concreteClient != null)
             {
-                lastReportTick = now;
-                string currentText = isWordByWord ? chunkSb.ToString() : string.Empty;
-                string liveCombined = isWordByWord
-                    ? (preserveExistingTranslation
-                        ? (currentText.Length == 0
-                            ? chapter.TranslatedText
-                            : string.Join("\n\n", appendedParts.Concat(new[] { OutputValidator.CleanPreamble(currentText, _settings.StripThinkTags, _settings.CustomStripPrefixes) })))
-                        : BuildCombinedTextSoFar(chunks, chunkIndex, currentText, _settings.StripThinkTags, _settings.CustomStripPrefixes))
-                    : string.Empty;
-                progress.Report(new TranslationProgressInfo
-                {
-                    CurrentChunkIndex = chunkIndex + 1,
-                    TotalChunks = chunks.Count,
-                    StreamingDelta = isWordByWord ? delta : string.Empty,
-                    FullCurrentChunkText = currentText,
-                    CombinedTranslatedTextSoFar = liveCombined,
-                    StreamedWordCount = wordCount,
-                    StatusMessage = $"{statusPrefix} (สตรีมสด {wordCount} คำ)..."
-                });
+                concreteClient.OnReasoningProgress = prevReasoningHandler;
             }
         }
 
@@ -462,7 +502,7 @@ public class TranslationPipeline
 
         try
         {
-            // Pass 1: แปลร่างด้วยโมเดลหลักต่อเนื่องให้ครบทุกชิ้น ลดการสลับโมเดลใน VRAM บนเครื่อง Local
+            // Pass 1: แปลร่างทุกส่วนให้จบเร็วก่อนด้วย ReasoningEffort (ลดเวลาจอรอ + ลดการสลับโมเดล)
             for (int i = 0; i < chunks.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -553,7 +593,7 @@ public class TranslationPipeline
 
             if (draftedItems.Count == 0) return;
 
-            // Pass 2: เกลาคำด้วย PolishModelName ต่อเนื่องรวดเดียว (สลับโมเดลรวม 2 รอบต่อตอน)
+            // Pass 2: เกลาคำต่อเนื่องรวดเดียวด้วย PolishReasoningEffort (ผู้ใช้มีร่างอ่านเต็มตอนแล้ว)
             int firstDraftIdx = draftedItems[0].ChunkIndex;
             string? polishPrevTrans = firstDraftIdx > 0
                 ? GetLastParagraphs(chunks[firstDraftIdx - 1].TranslatedText, _settings.ContextParagraphCount)
@@ -706,7 +746,8 @@ public class TranslationPipeline
                     preserveExistingTranslation,
                     appendedParts,
                     progress,
-                    cancellationToken);
+                    cancellationToken,
+                    reasoningEffortOverride: _settings.ReasoningEffort);
             }
             catch (InvalidOperationException ex) when (LlmClient.IsLengthTruncationException(ex) && splitDepth < 2 && TrySplitInHalf(sourceText, out string firstHalf, out string secondHalf))
             {
@@ -874,7 +915,8 @@ public class TranslationPipeline
                 preserveExistingTranslation,
                 appendedParts,
                 progress,
-                cancellationToken);
+                cancellationToken,
+                reasoningEffortOverride: _settings.PolishReasoningEffort);
 
             var polishValidation = OutputValidator.Validate(
                 sourceText,

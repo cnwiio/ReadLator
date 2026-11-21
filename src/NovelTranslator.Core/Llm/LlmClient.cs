@@ -65,6 +65,7 @@ public class LlmClient : ILlmClient
     internal HttpClient HttpClientInstance => _httpClient;
     internal Func<TimeSpan, CancellationToken, Task>? DelayAsync { get; set; }
     internal TimeSpan? StreamReadTimeoutOverride { get; set; }
+    public Action<int>? OnReasoningProgress { get; set; }
 
     private static SocketsHttpHandler CreateSharedHandler()
     {
@@ -221,12 +222,20 @@ public class LlmClient : ILlmClient
         IEnumerable<ChatMessage> messages,
         float temperature,
         CancellationToken cancellationToken = default)
-        => StreamChatAsync(messages, temperature, null, cancellationToken);
+        => StreamChatAsync(messages, temperature, null, null, cancellationToken);
+
+    public IAsyncEnumerable<string> StreamChatAsync(
+        IEnumerable<ChatMessage> messages,
+        float temperature,
+        string? modelOverride,
+        CancellationToken cancellationToken = default)
+        => StreamChatAsync(messages, temperature, modelOverride, null, cancellationToken);
 
     public Dictionary<string, object> BuildRequestPayload(
         string targetModel,
         IEnumerable<ChatMessage> messages,
-        float temperature)
+        float temperature,
+        ReasoningEffortMode? reasoningEffortOverride = null)
     {
         var payload = new Dictionary<string, object>
         {
@@ -253,6 +262,27 @@ public class LlmClient : ILlmClient
             payload["keep_alive"] = _settings.OllamaKeepAlive.Trim();
         }
 
+        ReasoningEffortMode effectiveReasoning = reasoningEffortOverride ?? _settings.ReasoningEffort;
+        switch (effectiveReasoning)
+        {
+            case ReasoningEffortMode.Off:
+                payload["reasoning_effort"] = "none";
+                if (_settings.Backend == BackendType.Ollama)
+                {
+                    payload["think"] = false;
+                }
+                break;
+            case ReasoningEffortMode.Low:
+                payload["reasoning_effort"] = "low";
+                break;
+            case ReasoningEffortMode.Medium:
+                payload["reasoning_effort"] = "medium";
+                break;
+            case ReasoningEffortMode.Auto:
+            default:
+                break;
+        }
+
         return payload;
     }
 
@@ -260,6 +290,7 @@ public class LlmClient : ILlmClient
         IEnumerable<ChatMessage> messages,
         float temperature,
         string? modelOverride,
+        ReasoningEffortMode? reasoningEffortOverride,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         string targetModel = !string.IsNullOrWhiteSpace(modelOverride)
@@ -271,7 +302,7 @@ public class LlmClient : ILlmClient
         }
 
         string url = GetCompletionsUrl();
-        var requestBody = BuildRequestPayload(targetModel, messages, temperature);
+        var requestBody = BuildRequestPayload(targetModel, messages, temperature, reasoningEffortOverride);
 
         for (int streamAttempt = 0; ; streamAttempt++)
         {
@@ -297,6 +328,7 @@ public class LlmClient : ILlmClient
 
             bool shouldRetryStream = false;
             bool yieldedAny = false;
+            int reasoningChunks = 0;
 
             using (var stream = await response.Content.ReadAsStreamAsync(cancellationToken))
             using (var reader = new StreamReader(stream, Encoding.UTF8))
@@ -366,7 +398,17 @@ public class LlmClient : ILlmClient
                                 if (firstChoice.TryGetProperty("delta", out var delta) &&
                                     delta.ValueKind == JsonValueKind.Object)
                                 {
-                                    // Reasoning chunks (reasoning_content/reasoning) keep the stream alive without polluting translated output.
+                                    // Reasoning chunks (reasoning_content/reasoning) keep the stream alive and notify UI without polluting translated output.
+                                    if ((delta.TryGetProperty("reasoning_content", out var rcProp)
+                                            && rcProp.ValueKind == JsonValueKind.String
+                                            && !string.IsNullOrEmpty(rcProp.GetString()))
+                                        || (delta.TryGetProperty("reasoning", out var rProp)
+                                            && rProp.ValueKind == JsonValueKind.String
+                                            && !string.IsNullOrEmpty(rProp.GetString())))
+                                    {
+                                        reasoningChunks++;
+                                        OnReasoningProgress?.Invoke(reasoningChunks);
+                                    }
                                     if (delta.TryGetProperty("content", out var contentProp) &&
                                         contentProp.ValueKind == JsonValueKind.String)
                                     {
@@ -522,6 +564,7 @@ public class LlmClient : ILlmClient
     {
         bool adaptedMaxTokens = false;
         bool adaptedTemperature = false;
+        bool adaptedReasoning = false;
         string hostKey = GetHostKey(url);
 
         for (int attempt = 0; ; )
@@ -597,6 +640,22 @@ public class LlmClient : ILlmClient
                     && payload.Remove("temperature"))
                 {
                     adaptedTemperature = true;
+                    adapted = true;
+                }
+
+                if (!adaptedReasoning
+                    && (errorBody.Contains("reasoning_effort", StringComparison.OrdinalIgnoreCase)
+                        || (errorBody.Contains("think", StringComparison.OrdinalIgnoreCase)
+                            && (errorBody.Contains("unsupported", StringComparison.OrdinalIgnoreCase)
+                                || errorBody.Contains("unknown", StringComparison.OrdinalIgnoreCase)
+                                || errorBody.Contains("invalid", StringComparison.OrdinalIgnoreCase)
+                                || errorBody.Contains("extra", StringComparison.OrdinalIgnoreCase)
+                                || errorBody.Contains("unrecognized", StringComparison.OrdinalIgnoreCase)
+                                || errorBody.Contains("not allowed", StringComparison.OrdinalIgnoreCase)
+                                || errorBody.Contains("not support", StringComparison.OrdinalIgnoreCase))))
+                    && (payload.Remove("reasoning_effort") | payload.Remove("think")))
+                {
+                    adaptedReasoning = true;
                     adapted = true;
                 }
 

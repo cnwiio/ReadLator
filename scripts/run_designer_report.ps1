@@ -151,7 +151,12 @@ try {
         @{ Test = "ProOpt23_RateLimit429_AppliesJitterAndSharesCooldownAcrossWorkers"; Label = "สุ่มระยะเวลาหน่วงและแชร์คิวพักอัตโนมัติระหว่างหลายตอนเมื่อชน Rate Limit 429"; Group = "ประสิทธิภาพขั้นสูง" },
         @{ Test = "ProOpt24_TestConnectionAsync_FetchesModelsEndpointOnlyOnce"; Label = "กดปุ่มทดสอบการเชื่อมต่อในหน้าตั้งค่าดึงข้อมูลรายชื่อโมเดลเพียงรอบเดียว"; Group = "ประสิทธิภาพขั้นสูง" },
         @{ Test = "ProOpt25_MultiLangPov127001HintAndPayloadErrorTruncation"; Label = "จับมุมมองตัวละคร (POV) หลายภาษา (จีน/ญี่ปุ่น/เกาหลี), รองรับ 127.0.0.1 และย่อ Error ยาวๆ"; Group = "ประสิทธิภาพขั้นสูง" },
-        @{ Test = "ProOpt26_DpapiApiKeyEncryptionAndOllamaKeepAlive"; Label = "เข้ารหัส API Key บน Windows (DPAPI) อัตโนมัติ และส่ง keep_alive รักษาโมเดล Ollama ใน VRAM"; Group = "ประสิทธิภาพขั้นสูง" }
+        @{ Test = "ProOpt26_DpapiApiKeyEncryptionAndOllamaKeepAlive"; Label = "เข้ารหัส API Key บน Windows (DPAPI) อัตโนมัติ และส่ง keep_alive รักษาโมเดล Ollama ใน VRAM"; Group = "ประสิทธิภาพขั้นสูง" },
+        @{ Test = "BuildRequestPayload_ReasoningEffortModes_SerializeExpectedFieldsPerBackend"; Label = "เลือกส่ง reasoning_effort / think ตามโหมดที่ตั้งค่าแยกสำหรับแปลและเกลาคำ"; Group = "ความเร็ว TTFT" },
+        @{ Test = "StreamChatAsync_WhenServerRejectsReasoningEffortWith400_StripsAndRetriesCleanly"; Label = "ตัดพารามิเตอร์ reasoning_effort/think อัตโนมัติแล้วลองใหม่เมื่อเซิร์ฟเวอร์ไม่รองรับ (HTTP 400)"; Group = "ความเร็ว TTFT" },
+        @{ Test = "TranslationPipeline_DuringReasoningStream_ReportsThinkingStatusBeforeContent"; Label = "แสดงสถานะ 'AI กำลังคิดวิเคราะห์ N โทเค็น...' ระหว่างรอโมเดลคิดก่อนขึ้นคำแปลจริง"; Group = "ความเร็ว TTFT" },
+        @{ Test = "TranslationPipeline_UsesSeparateReasoningEffortForTranslateAndPolishPasses"; Label = "รอบแปลร่างปิดคิดซ่อนให้ขึ้นคำแปลแรกไว แล้วรอบเกลาคำเปิดคิดได้ลึกแยกอิสระ"; Group = "ความเร็ว TTFT" },
+        @{ Test = "SettingsViewModel_ReasoningEffortProperties_LoadApplyAndReset"; Label = "หน้าตั้งค่าบันทึก โหลด และคืนค่าเริ่มต้นโหมดคิดวิเคราะห์ (Off / Auto) ได้ครบถ้วน"; Group = "ความเร็ว TTFT" }
     )
 
     $md = New-Object System.Collections.Generic.List[string]
@@ -296,7 +301,7 @@ try {
     $md.Add("<summary>ข้อมูลเทคนิคสำหรับนักพัฒนา (คลิกเพื่อดูรายละเอียด)</summary>")
     $md.Add("")
     $md.Add("- Test Assembly: Release (``net10.0``) — ผ่าน ``$passedTests/$totalTests`` (ไม่ผ่าน ``$failedTests``)")
-    $md.Add("- Verification Suites: ``AuditMustFixVerificationTests``, ``AuditShouldFixVerificationTests``, ``AuditProOptVerificationTests``, ``DesignerLiveBenchmarkTests``")
+    $md.Add("- Verification Suites: ``AuditMustFixVerificationTests``, ``AuditShouldFixVerificationTests``, ``AuditProOptVerificationTests``, ``TtftAndReasoningTests``, ``DesignerLiveBenchmarkTests``")
     $md.Add("")
     $md.Add("</details>")
 

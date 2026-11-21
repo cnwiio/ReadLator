@@ -194,8 +194,8 @@ public class TranslationPipelineTests : IDisposable
 
         var llm = new QueueLlmClient(
             "มังกรตัวแรกอยู่ที่นี่",
-            "มังกรตนแรกปรากฏกาย ณ ที่แห่งนี้",
             "ย่อหน้าสองตรงนี้",
+            "มังกรตนแรกปรากฏกาย ณ ที่แห่งนี้",
             "ส่วนที่สองสละสลวยยิ่งขึ้น");
         var pipeline = new TranslationPipeline(_repository, llm, settings);
 
@@ -204,17 +204,30 @@ public class TranslationPipelineTests : IDisposable
         Assert.Equal("มังกรตนแรกปรากฏกาย ณ ที่แห่งนี้\n\nส่วนที่สองสละสลวยยิ่งขึ้น", chapter.TranslatedText);
         Assert.Equal(ChapterStatus.Translated, chapter.Status);
         Assert.Equal(4, llm.CallCount);
-        Assert.Equal(new string?[] { null, "polish-model", null, "polish-model" }, llm.RecordedModelOverrides);
+        Assert.Equal(new string?[] { null, null, "polish-model", "polish-model" }, llm.RecordedModelOverrides);
+        Assert.Equal(
+            new ReasoningEffortMode?[]
+            {
+                ReasoningEffortMode.Off,
+                ReasoningEffortMode.Off,
+                ReasoningEffortMode.Auto,
+                ReasoningEffortMode.Auto
+            },
+            llm.RecordedReasoningEfforts);
+
+        // Pass 1 ส่วนที่ 2 ต้องได้รับร่างจากส่วนที่ 1
+        string chunk2DraftPrompt = llm.RecordedMessages[1][1].Content;
+        Assert.Contains("มังกรตัวแรกอยู่ที่นี่", chunk2DraftPrompt);
 
         // Pass 2 ของส่วนที่ 1 ต้องมีทั้งต้นฉบับ ร่างคำแปลแรก และ Glossary
-        string chunk1PolishPrompt = llm.RecordedMessages[1][1].Content;
+        string chunk1PolishPrompt = llm.RecordedMessages[2][1].Content;
         Assert.Contains("First Dragon here.", chunk1PolishPrompt);
         Assert.Contains("มังกรตัวแรกอยู่ที่นี่", chunk1PolishPrompt);
         Assert.Contains("Dragon => มังกร", chunk1PolishPrompt);
 
-        // ส่วนที่ 2 ต้องได้รับบริบทที่เกลาแล้วจากส่วนที่ 1
-        string chunk2TranslatePrompt = llm.RecordedMessages[2][1].Content;
-        Assert.Contains("มังกรตนแรกปรากฏกาย ณ ที่แห่งนี้", chunk2TranslatePrompt);
+        // Pass 2 ของส่วนที่ 2 ต้องได้รับบริบทที่เกลาแล้วจากส่วนที่ 1
+        string chunk2PolishPrompt = llm.RecordedMessages[3][1].Content;
+        Assert.Contains("มังกรตนแรกปรากฏกาย ณ ที่แห่งนี้", chunk2PolishPrompt);
     }
 
     [Fact]
@@ -874,6 +887,7 @@ public class TranslationPipelineTests : IDisposable
         private readonly Queue<string> _responses;
         public int CallCount { get; private set; }
         public List<string?> RecordedModelOverrides { get; } = new();
+        public List<ReasoningEffortMode?> RecordedReasoningEfforts { get; } = new();
         public List<List<ChatMessage>> RecordedMessages { get; } = new();
 
         public QueueLlmClient(params string[] responses)
@@ -883,16 +897,25 @@ public class TranslationPipelineTests : IDisposable
             IEnumerable<ChatMessage> messages,
             float temperature,
             CancellationToken cancellationToken = default)
-            => StreamChatAsync(messages, temperature, null, cancellationToken);
+            => StreamChatAsync(messages, temperature, null, null, cancellationToken);
+
+        public IAsyncEnumerable<string> StreamChatAsync(
+            IEnumerable<ChatMessage> messages,
+            float temperature,
+            string? modelOverride,
+            CancellationToken cancellationToken = default)
+            => StreamChatAsync(messages, temperature, modelOverride, null, cancellationToken);
 
         public async IAsyncEnumerable<string> StreamChatAsync(
             IEnumerable<ChatMessage> messages,
             float temperature,
             string? modelOverride,
+            ReasoningEffortMode? reasoningEffortOverride,
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             CallCount++;
             RecordedModelOverrides.Add(modelOverride);
+            RecordedReasoningEfforts.Add(reasoningEffortOverride);
             RecordedMessages.Add(new List<ChatMessage>(messages));
             await Task.CompletedTask;
             yield return _responses.Count > 0 ? _responses.Dequeue() : string.Empty;

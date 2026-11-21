@@ -798,6 +798,7 @@ public partial class MainViewModel : ObservableObject
 
         if (value != null)
         {
+            PrewarmLlmConnection();
             StoryTitleEdit = value.Title;
             StoryStyleNotesEdit = value.StyleNotes;
 

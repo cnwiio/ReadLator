@@ -28,6 +28,14 @@ public enum PovDetectionMode
     Off
 }
 
+public enum ReasoningEffortMode
+{
+    Off = 0,
+    Auto = 1,
+    Low = 2,
+    Medium = 3
+}
+
 public class ShortkeysSettings
 {
     public string TranslateKey { get; set; } = "Ctrl+Enter";
@@ -156,6 +164,8 @@ public class AppSettings
     public bool EnableAutoGlossaryScan { get; set; } = true;
     public bool EnablePolishMode { get; set; } = false;
     public string PolishModelName { get; set; } = string.Empty;
+    public ReasoningEffortMode ReasoningEffort { get; set; } = ReasoningEffortMode.Off;
+    public ReasoningEffortMode PolishReasoningEffort { get; set; } = ReasoningEffortMode.Auto;
     public string ThemeMode { get; set; } = "Light"; // Light, Dark, Sepia
     public double BrightnessLevel { get; set; } = 100.0; // 30.0 to 100.0
     public TranslationAppearanceMode TranslationAppearance { get; set; } = TranslationAppearanceMode.PerChunk;
