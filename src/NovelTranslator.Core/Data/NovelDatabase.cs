@@ -27,6 +27,9 @@ public class NovelDatabase
     {
         var conn = new SqliteConnection(_connectionString);
         conn.Open();
+        using var pragmaCmd = conn.CreateCommand();
+        pragmaCmd.CommandText = "PRAGMA busy_timeout = 5000;";
+        pragmaCmd.ExecuteNonQuery();
         return conn;
     }
 

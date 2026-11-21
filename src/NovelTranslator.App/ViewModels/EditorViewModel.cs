@@ -14,6 +14,7 @@ namespace NovelTranslator.App.ViewModels;
 public partial class EditorViewModel : ObservableObject
 {
     private readonly NovelRepository _repository;
+    private readonly object _activeGlossaryLock = new();
     private bool _isSyncingParagraphs;
     public bool IsUpdatingFromParagraph { get; private set; }
 
@@ -142,10 +143,13 @@ public partial class EditorViewModel : ObservableObject
     {
         var all = await _repository.GetGlossaryByStoryAsync(storyId);
         var matched = GlossaryService.FindMatchingEntries(sourceText, all);
-        ActiveGlossary.Clear();
-        foreach (var m in matched)
+        lock (_activeGlossaryLock)
         {
-            ActiveGlossary.Add(m);
+            ActiveGlossary.Clear();
+            foreach (var m in matched)
+            {
+                ActiveGlossary.Add(m);
+            }
         }
     }
 }

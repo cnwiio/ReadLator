@@ -32,11 +32,32 @@ public partial class MainViewModel : ObservableObject
     private LocalWifiServer? _wifiServer;
     private readonly DispatcherTimer _autoSaveTimer;
     private DispatcherTimer? _fakeProgressTimer;
-    private Chapter? _translatingChapter;
+    private readonly HashSet<Chapter> _translatingChapters = new();
+    private readonly object _translatingChaptersLock = new();
     private bool _isBatchSwitchingChapter;
     private bool _userNavigatedDuringBatch;
     internal Func<AppSettings, ILlmClient>? LlmClientFactory { get; set; }
     internal Task? LastBackgroundGlossaryTask { get; private set; }
+
+    private bool IsChapterTranslating(Chapter? chapter)
+    {
+        if (chapter == null) return false;
+        lock (_translatingChaptersLock) return _translatingChapters.Contains(chapter);
+    }
+
+    private void MarkChapterTranslating(Chapter chapter, bool isTranslating)
+    {
+        lock (_translatingChaptersLock)
+        {
+            if (isTranslating) _translatingChapters.Add(chapter);
+            else _translatingChapters.Remove(chapter);
+        }
+    }
+
+    private void ClearTranslatingChapters()
+    {
+        lock (_translatingChaptersLock) _translatingChapters.Clear();
+    }
 
     private ILlmClient CreateLlmClient() => LlmClientFactory?.Invoke(_settings) ?? new LlmClient(_settings);
 
@@ -494,7 +515,7 @@ public partial class MainViewModel : ObservableObject
         _settings.FrequencyPenalty = fresh.FrequencyPenalty;
         _settings.RequestTimeoutSeconds = fresh.RequestTimeoutSeconds;
         _settings.MaxChunkWords = fresh.MaxChunkWords;
-        _settings.MaxParallelChunks = Math.Clamp(fresh.MaxParallelChunks > 0 ? fresh.MaxParallelChunks : 1, 1, 8);
+        _settings.MaxParallelChapters = Math.Clamp(fresh.MaxParallelChapters > 0 ? fresh.MaxParallelChapters : 1, 1, 8);
         _settings.ContextParagraphCount = fresh.ContextParagraphCount;
         _settings.CustomSystemPrompt = fresh.CustomSystemPrompt;
         _settings.CustomPolishSystemPrompt = fresh.CustomPolishSystemPrompt;
@@ -819,7 +840,7 @@ public partial class MainViewModel : ObservableObject
 
         if (SelectedChapter != null &&
             !ReferenceEquals(SelectedChapter, value) &&
-            !ReferenceEquals(SelectedChapter, _translatingChapter) &&
+            !IsChapterTranslating(SelectedChapter) &&
             _autoSaveTimer.IsEnabled)
         {
             _autoSaveTimer.Stop();
@@ -898,7 +919,7 @@ public partial class MainViewModel : ObservableObject
     partial void OnOriginalTextChanged(string value)
     {
         UpdateWordAndParagraphCounts(value);
-        if (!_isLoadingChapter && SelectedChapter != null && !ReferenceEquals(SelectedChapter, _translatingChapter) && SelectedChapter.OriginalText != value)
+        if (!_isLoadingChapter && SelectedChapter != null && !IsChapterTranslating(SelectedChapter) && SelectedChapter.OriginalText != value)
         {
             SelectedChapter.OriginalText = value;
             if (Editor.IsParagraphMode && !Editor.IsUpdatingFromParagraph)
@@ -913,7 +934,7 @@ public partial class MainViewModel : ObservableObject
     {
         TranslatedWordCount = Chunker.EstimateWordCount(value);
         OnPropertyChanged(nameof(HasTranslatedContent));
-        if (!_isLoadingChapter && SelectedChapter != null && SelectedChapter.TranslatedText != value && !ReferenceEquals(SelectedChapter, _translatingChapter))
+        if (!_isLoadingChapter && SelectedChapter != null && SelectedChapter.TranslatedText != value && !IsChapterTranslating(SelectedChapter))
         {
             SelectedChapter.TranslatedText = value;
             SelectedChapter.Status = ChapterStatus.Edited;
@@ -1093,22 +1114,20 @@ public partial class MainViewModel : ObservableObject
         _translationCts = new CancellationTokenSource();
 
         bool isMulti = validTargets.Count > 1;
+        int effectiveParallel = Math.Clamp(_settings.MaxParallelChapters > 0 ? _settings.MaxParallelChapters : 1, 1, 8);
         int translatedCount = 0;
         int skippedCount = 0;
 
         try
         {
-            for (int i = 0; i < validTargets.Count; i++)
+            if (isMulti && effectiveParallel > 1)
             {
-                if (_translationCts.IsCancellationRequested) break;
-
-                var chapter = validTargets[i];
-                if (!IsFocusMode && !_userNavigatedDuringBatch && !ReferenceEquals(SelectedChapter, chapter))
+                if (!IsFocusMode && !_userNavigatedDuringBatch && !ReferenceEquals(SelectedChapter, validTargets[0]))
                 {
                     _isBatchSwitchingChapter = true;
                     try
                     {
-                        SelectedChapter = chapter;
+                        SelectedChapter = validTargets[0];
                     }
                     finally
                     {
@@ -1116,29 +1135,90 @@ public partial class MainViewModel : ObservableObject
                     }
                 }
 
-                _translatingChapter = chapter;
-                string batchPrefix = isMulti ? $"[{i + 1}/{validTargets.Count}] {chapter.Title} · " : string.Empty;
-                var outcome = await TranslateChapterCoreAsync(
-                    story,
-                    chapter,
-                    forceRetranslate,
-                    batchPrefix,
-                    runAutoGlossaryInBackground: !isMulti,
-                    _translationCts.Token);
-                _translatingChapter = null;
+                using var semaphore = new SemaphoreSlim(effectiveParallel, effectiveParallel);
+                using var failFastCts = CancellationTokenSource.CreateLinkedTokenSource(_translationCts.Token);
+                var parallelBatch = new ParallelBatchContext(validTargets);
+                var workerTasks = new List<Task>(validTargets.Count);
 
-                if (outcome.WasCanceled || outcome.HadError)
+                for (int i = 0; i < validTargets.Count; i++)
                 {
-                    break;
+                    try
+                    {
+                        await semaphore.WaitAsync(failFastCts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+
+                    var chapter = validTargets[i];
+                    string batchPrefix = $"[{i + 1}/{validTargets.Count}] {chapter.Title} · ";
+                    parallelBatch.MarkStarted();
+                    MarkChapterTranslating(chapter, true);
+                    var firstSnap = parallelBatch.ReportChapterProgress(chapter.Id, 0);
+                    if (!HasError)
+                    {
+                        ProgressText = $"กำลังแปลพร้อมกัน {Math.Max(1, firstSnap.Active)} ตอน (เสร็จ {firstSnap.Finished}/{firstSnap.Total} ตอน)...";
+                    }
+
+                    workerTasks.Add(RunParallelChapterWorkerAsync(
+                        story,
+                        chapter,
+                        forceRetranslate,
+                        batchPrefix,
+                        parallelBatch,
+                        semaphore,
+                        failFastCts,
+                        () => Interlocked.Increment(ref translatedCount),
+                        () => Interlocked.Increment(ref skippedCount)));
                 }
 
-                if (outcome.AnyChunkTranslated)
+                await Task.WhenAll(workerTasks);
+            }
+            else
+            {
+                for (int i = 0; i < validTargets.Count; i++)
                 {
-                    translatedCount++;
-                }
-                else
-                {
-                    skippedCount++;
+                    if (_translationCts.IsCancellationRequested) break;
+
+                    var chapter = validTargets[i];
+                    if (!IsFocusMode && !_userNavigatedDuringBatch && !ReferenceEquals(SelectedChapter, chapter))
+                    {
+                        _isBatchSwitchingChapter = true;
+                        try
+                        {
+                            SelectedChapter = chapter;
+                        }
+                        finally
+                        {
+                            _isBatchSwitchingChapter = false;
+                        }
+                    }
+
+                    MarkChapterTranslating(chapter, true);
+                    string batchPrefix = isMulti ? $"[{i + 1}/{validTargets.Count}] {chapter.Title} · " : string.Empty;
+                    var outcome = await TranslateChapterCoreAsync(
+                        story,
+                        chapter,
+                        forceRetranslate,
+                        batchPrefix,
+                        runAutoGlossaryInBackground: !isMulti,
+                        _translationCts.Token);
+                    MarkChapterTranslating(chapter, false);
+
+                    if (outcome.WasCanceled || outcome.HadError)
+                    {
+                        break;
+                    }
+
+                    if (outcome.AnyChunkTranslated)
+                    {
+                        translatedCount++;
+                    }
+                    else
+                    {
+                        skippedCount++;
+                    }
                 }
             }
 
@@ -1165,13 +1245,105 @@ public partial class MainViewModel : ObservableObject
         finally
         {
             StopFakeProgressTimer();
-            _translatingChapter = null;
+            ClearTranslatingChapters();
             _userNavigatedDuringBatch = false;
             IsTranslating = false;
             IsTranslatingIndeterminate = false;
             _translationCts?.Dispose();
             _translationCts = null;
             UpdateStoryProgress();
+        }
+    }
+
+    private async Task RunParallelChapterWorkerAsync(
+        Story story,
+        Chapter chapter,
+        bool forceRetranslate,
+        string batchPrefix,
+        ParallelBatchContext parallelBatch,
+        SemaphoreSlim semaphore,
+        CancellationTokenSource failFastCts,
+        Action onTranslated,
+        Action onSkipped)
+    {
+        bool completedOk = false;
+        try
+        {
+            var outcome = await TranslateChapterCoreAsync(
+                story,
+                chapter,
+                forceRetranslate,
+                batchPrefix,
+                runAutoGlossaryInBackground: false,
+                failFastCts.Token,
+                parallelBatch);
+
+            if (outcome.HadError)
+            {
+                failFastCts.Cancel();
+            }
+            else if (!outcome.WasCanceled)
+            {
+                completedOk = true;
+                if (outcome.AnyChunkTranslated) onTranslated();
+                else onSkipped();
+            }
+        }
+        finally
+        {
+            MarkChapterTranslating(chapter, false);
+            var snap = parallelBatch.MarkFinished(chapter.Id, completedOk);
+            TranslationProgressPercentage = Math.Max(TranslationProgressPercentage, snap.OverallPercent);
+            if (!HasError && !failFastCts.IsCancellationRequested && snap.Active > 0)
+            {
+                ProgressText = $"กำลังแปลพร้อมกัน {snap.Active} ตอน (เสร็จ {snap.Finished}/{snap.Total} ตอน)...";
+            }
+            semaphore.Release();
+        }
+    }
+
+    private sealed class ParallelBatchContext
+    {
+        private readonly object _lock = new();
+        private readonly Dictionary<long, double> _chapterPercents;
+        private readonly int _totalChapters;
+        private int _activeChapters;
+        private int _finishedChapters;
+
+        public ParallelBatchContext(IEnumerable<Chapter> chapters)
+        {
+            _chapterPercents = chapters.ToDictionary(c => c.Id, _ => 0.0);
+            _totalChapters = _chapterPercents.Count;
+        }
+
+        public void MarkStarted()
+        {
+            lock (_lock) { _activeChapters++; }
+        }
+
+        public (int Active, int Finished, int Total, double OverallPercent) ReportChapterProgress(long chapterId, double chapterPercent)
+        {
+            lock (_lock)
+            {
+                _chapterPercents[chapterId] = Math.Clamp(chapterPercent, 0.0, 100.0);
+                double avg = _totalChapters > 0 ? _chapterPercents.Values.Sum() / _totalChapters : 0.0;
+                return (_activeChapters, _finishedChapters, _totalChapters, avg);
+            }
+        }
+
+        public (int Active, int Finished, int Total, double OverallPercent) MarkFinished(long chapterId, bool completedSuccessfully)
+        {
+            lock (_lock)
+            {
+                if (_activeChapters > 0) _activeChapters--;
+                _finishedChapters++;
+                if (completedSuccessfully)
+                {
+                    _chapterPercents[chapterId] = 100.0;
+                }
+                double avg = _totalChapters > 0 ? _chapterPercents.Values.Sum() / _totalChapters : 0.0;
+                return (_activeChapters, _finishedChapters, _totalChapters, avg);
+            }
         }
     }
 
@@ -1233,7 +1405,8 @@ public partial class MainViewModel : ObservableObject
         bool forceRetranslate,
         string batchPrefix,
         bool runAutoGlossaryInBackground,
-        CancellationToken ct)
+        CancellationToken ct,
+        ParallelBatchContext? parallelBatch = null)
     {
         if (ReferenceEquals(SelectedChapter, chapter) && !string.IsNullOrWhiteSpace(OriginalText))
         {
@@ -1254,15 +1427,21 @@ public partial class MainViewModel : ObservableObject
             TranslatedText = chapter.TranslatedText ?? string.Empty;
         }
 
-        TranslationProgressPercentage = 0;
-        StartFakeProgressTimer(0, 100.0);
+        if (parallelBatch == null)
+        {
+            TranslationProgressPercentage = 0;
+            StartFakeProgressTimer(0, 100.0);
+        }
 
         var llmClient = CreateLlmClient();
         var pipeline = new TranslationPipeline(_repository, llmClient, _settings);
 
         int lastReportedChunk = 0;
+        bool isPipelineActive = true;
         var progress = new Progress<TranslationProgressInfo>(info =>
         {
+            if (!Volatile.Read(ref isPipelineActive)) return;
+
             if (!string.IsNullOrEmpty(info.CombinedTranslatedTextSoFar))
             {
                 chapter.TranslatedText = info.CombinedTranslatedTextSoFar;
@@ -1271,43 +1450,64 @@ public partial class MainViewModel : ObservableObject
                     TranslatedText = info.CombinedTranslatedTextSoFar;
                 }
             }
-            if (!string.IsNullOrEmpty(info.StatusMessage))
-            {
-                ProgressText = string.IsNullOrEmpty(batchPrefix)
-                    ? info.StatusMessage
-                    : $"{batchPrefix}{info.StatusMessage}";
-            }
 
             int total = Math.Max(1, info.TotalChunks);
             int currentChunk = Math.Clamp(info.CurrentChunkIndex, 1, total);
             double chunkBase = ((double)(currentChunk - 1) / total) * 100.0;
             double chunkSpan = 100.0 / total;
 
-            if (currentChunk != lastReportedChunk)
+            if (parallelBatch != null)
             {
-                lastReportedChunk = currentChunk;
-                StartFakeProgressTimer(chunkBase, chunkSpan);
+                double withinChunk = info.StreamedWordCount > 0
+                    ? 50.0 + Math.Min(45.0, (info.StreamedWordCount / 200.0) * 45.0)
+                    : 0.0;
+                double chapterPercent = chunkBase + (chunkSpan * (withinChunk / 100.0));
+                var snap = parallelBatch.ReportChapterProgress(chapter.Id, chapterPercent);
+                TranslationProgressPercentage = Math.Max(TranslationProgressPercentage, snap.OverallPercent);
+                if (!HasError)
+                {
+                    ProgressText = $"กำลังแปลพร้อมกัน {Math.Max(1, snap.Active)} ตอน (เสร็จ {snap.Finished}/{snap.Total} ตอน)...";
+                }
             }
-
-            if (info.StreamedWordCount > 0)
+            else
             {
-                StopFakeProgressTimer();
-                double withinChunk = 50.0 + Math.Min(45.0, (info.StreamedWordCount / 200.0) * 45.0);
-                double targetPercent = chunkBase + (chunkSpan * (withinChunk / 100.0));
-                TranslationProgressPercentage = Math.Max(TranslationProgressPercentage, targetPercent);
+                if (!string.IsNullOrEmpty(info.StatusMessage))
+                {
+                    ProgressText = string.IsNullOrEmpty(batchPrefix)
+                        ? info.StatusMessage
+                        : $"{batchPrefix}{info.StatusMessage}";
+                }
+
+                if (currentChunk != lastReportedChunk)
+                {
+                    lastReportedChunk = currentChunk;
+                    StartFakeProgressTimer(chunkBase, chunkSpan);
+                }
+
+                if (info.StreamedWordCount > 0)
+                {
+                    StopFakeProgressTimer();
+                    double withinChunk = 50.0 + Math.Min(45.0, (info.StreamedWordCount / 200.0) * 45.0);
+                    double targetPercent = chunkBase + (chunkSpan * (withinChunk / 100.0));
+                    TranslationProgressPercentage = Math.Max(TranslationProgressPercentage, targetPercent);
+                }
             }
         });
 
         try
         {
-            ProgressText = string.IsNullOrEmpty(batchPrefix)
-                ? (forceRetranslate ? "กำลังแปลใหม่ทั้งหมดตั้งแต่เริ่มต้น..." : "กำลังเริ่มขั้นตอนการแปล...")
-                : $"{batchPrefix}{(forceRetranslate ? "กำลังแปลใหม่ทั้งหมด..." : "กำลังเริ่มแปล...")}";
+            if (parallelBatch == null)
+            {
+                ProgressText = string.IsNullOrEmpty(batchPrefix)
+                    ? (forceRetranslate ? "กำลังแปลใหม่ทั้งหมดตั้งแต่เริ่มต้น..." : "กำลังเริ่มขั้นตอนการแปล...")
+                    : $"{batchPrefix}{(forceRetranslate ? "กำลังแปลใหม่ทั้งหมด..." : "กำลังเริ่มแปล...")}";
+            }
 
             bool anyChunkTranslated = await Task.Run(async () =>
             {
                 return await pipeline.TranslateChapterAsync(story, chapter, progress, forceRetranslate, ct);
             });
+            Volatile.Write(ref isPipelineActive, false);
 
             if (ReferenceEquals(SelectedChapter, chapter))
             {
@@ -1322,8 +1522,16 @@ public partial class MainViewModel : ObservableObject
             }
 
             UpdateStoryProgress();
-            StopFakeProgressTimer();
-            TranslationProgressPercentage = 100;
+            if (parallelBatch == null)
+            {
+                StopFakeProgressTimer();
+                TranslationProgressPercentage = 100;
+            }
+            else
+            {
+                var snap = parallelBatch.ReportChapterProgress(chapter.Id, 100.0);
+                TranslationProgressPercentage = Math.Max(TranslationProgressPercentage, snap.OverallPercent);
+            }
 
             if (anyChunkTranslated &&
                 _settings.EnableAutoGlossaryScan &&
@@ -1337,25 +1545,37 @@ public partial class MainViewModel : ObservableObject
                 }
                 else
                 {
-                    ProgressText = $"{batchPrefix}แปลเสร็จสิ้น · กำลังสแกนชื่อเฉพาะเข้า Glossary อัตโนมัติ...";
+                    if (parallelBatch == null)
+                    {
+                        ProgressText = $"{batchPrefix}แปลเสร็จสิ้น · กำลังสแกนชื่อเฉพาะเข้า Glossary อัตโนมัติ...";
+                    }
                     try
                     {
                         var addedTerms = await AutoExtractAndSaveGlossaryAsync(story, chapter, ct);
-                        ProgressText = addedTerms.Count > 0
-                            ? $"{batchPrefix}แปลเสร็จสิ้น · เพิ่มชื่อเฉพาะเข้า Glossary {addedTerms.Count} คำ"
-                            : $"{batchPrefix}แปลเสร็จสิ้น";
+                        if (parallelBatch == null)
+                        {
+                            ProgressText = addedTerms.Count > 0
+                                ? $"{batchPrefix}แปลเสร็จสิ้น · เพิ่มชื่อเฉพาะเข้า Glossary {addedTerms.Count} คำ"
+                                : $"{batchPrefix}แปลเสร็จสิ้น";
+                        }
                     }
                     catch (OperationCanceledException)
                     {
-                        ProgressText = $"{batchPrefix}แปลเสร็จสิ้น (ข้ามการสแกนศัพท์)";
+                        if (parallelBatch == null)
+                        {
+                            ProgressText = $"{batchPrefix}แปลเสร็จสิ้น (ข้ามการสแกนศัพท์)";
+                        }
                     }
                     catch
                     {
-                        ProgressText = $"{batchPrefix}แปลเสร็จสิ้น";
+                        if (parallelBatch == null)
+                        {
+                            ProgressText = $"{batchPrefix}แปลเสร็จสิ้น";
+                        }
                     }
                 }
             }
-            else
+            else if (parallelBatch == null)
             {
                 ProgressText = $"{batchPrefix}แปลเสร็จสิ้น";
             }
@@ -1364,14 +1584,19 @@ public partial class MainViewModel : ObservableObject
         }
         catch (OperationCanceledException)
         {
-            StopFakeProgressTimer();
-            ProgressText = $"{batchPrefix}หยุดการแปลแล้ว";
+            Volatile.Write(ref isPipelineActive, false);
+            if (parallelBatch == null) StopFakeProgressTimer();
+            if (!HasError)
+            {
+                ProgressText = $"{batchPrefix}หยุดการแปลแล้ว";
+            }
             await PersistInterruptedChapterStatusAsync(chapter);
             return (false, true, false);
         }
         catch (Exception ex)
         {
-            StopFakeProgressTimer();
+            Volatile.Write(ref isPipelineActive, false);
+            if (parallelBatch == null) StopFakeProgressTimer();
             HasError = true;
             LastErrorDetails = ex.ToString();
             string firstLine = ex.Message.Split('\n')[0];
@@ -2220,7 +2445,7 @@ public partial class MainViewModel : ObservableObject
 
         if (!IsTranslating &&
             SelectedChapter != null &&
-            !ReferenceEquals(SelectedChapter, _translatingChapter) &&
+            !IsChapterTranslating(SelectedChapter) &&
             (string.IsNullOrWhiteSpace(OriginalText) || OriginalText.Trim() == DefaultPlaceholderText) &&
             string.IsNullOrWhiteSpace(TranslatedText) &&
             string.IsNullOrWhiteSpace(SelectedChapter.TranslatedText))

@@ -801,6 +801,233 @@ public class NewFeaturesTests : IDisposable
         Assert.Contains("Valoria => วาโลเรีย", recordedPrompts[2]);
     }
 
+    [Fact]
+    public async Task StartTranslationAsync_ParallelChapters_RunsConcurrentlyPreservesSelectionStreamsWordByWordAndRunsGlossary()
+    {
+        var story = new Story { Title = "Parallel Chapters Story" };
+        story.Id = await _repository.InsertStoryAsync(story);
+
+        var ch1 = new Chapter { StoryId = story.Id, Ordinal = 1, Title = "ตอนที่ 1", OriginalText = "Chapter one content.", Status = ChapterStatus.NotTranslated };
+        var ch2 = new Chapter { StoryId = story.Id, Ordinal = 2, Title = "ตอนที่ 2", OriginalText = "Chapter two content.", Status = ChapterStatus.NotTranslated };
+        var ch3 = new Chapter { StoryId = story.Id, Ordinal = 3, Title = "ตอนที่ 3", OriginalText = "Chapter three content.", Status = ChapterStatus.NotTranslated };
+        ch1.Id = await _repository.InsertChapterAsync(ch1);
+        ch2.Id = await _repository.InsertChapterAsync(ch2);
+        ch3.Id = await _repository.InsertChapterAsync(ch3);
+
+        var ch1Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ch2Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstDeltaObservedOnVm = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observedTranslatedStreamUpdates = new List<string>();
+        int active = 0;
+        int maxActive = 0;
+
+        var fakeLlm = new DelegateStreamLlmClient(StreamReplyAsync);
+
+        async IAsyncEnumerable<string> StreamReplyAsync(
+            List<ChatMessage> messages,
+            [EnumeratorCancellation] CancellationToken ct)
+        {
+            string fullPrompt = string.Join("\n", messages.Select(m => m.Content));
+            if (fullPrompt.Contains("พจนานุกรมชื่อเฉพาะ") || fullPrompt.Contains("JSON Array"))
+            {
+                if (fullPrompt.Contains("Chapter one content."))
+                {
+                    yield return "[{\"source\":\"Valoria\",\"target\":\"วาโลเรีย\",\"category\":\"Location\",\"notes\":\"เมือง\"}]";
+                }
+                else
+                {
+                    yield return "[]";
+                }
+                yield break;
+            }
+
+            string targetSection = ExtractTargetSection(messages[^1].Content);
+            int cur = Interlocked.Increment(ref active);
+            while (true)
+            {
+                int prev = Volatile.Read(ref maxActive);
+                if (cur <= prev || Interlocked.CompareExchange(ref maxActive, cur, prev) == prev) break;
+            }
+            try
+            {
+                if (targetSection.Contains("Chapter one content."))
+                {
+                    ch1Entered.TrySetResult();
+                    await ch2Entered.Task;
+                    await releaseAll.Task;
+                    yield return "คำแปลตอนหนึ่ง\n";
+                    await firstDeltaObservedOnVm.Task;
+                    yield return "ต่อท้ายทันที";
+                }
+                else if (targetSection.Contains("Chapter two content."))
+                {
+                    ch2Entered.TrySetResult();
+                    await releaseAll.Task;
+                    yield return "คำแปลตอนสอง";
+                }
+                else
+                {
+                    await releaseAll.Task;
+                    yield return "คำแปลตอนสาม";
+                }
+            }
+            finally
+            {
+                Interlocked.Decrement(ref active);
+            }
+        }
+
+        var settings = new AppSettings
+        {
+            MaxParallelChapters = 3,
+            TranslationAppearance = TranslationAppearanceMode.WordByWord,
+            EnableAutoGlossaryScan = true
+        };
+
+        var vm = new MainViewModel(settings, _database, deferInitialLoad: true)
+        {
+            LlmClientFactory = _ => fakeLlm
+        };
+        vm.SelectedStory = story;
+        for (int i = 0; i < 20 && vm.Chapters.Count < 3; i++) await Task.Delay(25);
+
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(vm.TranslatedText) && !string.IsNullOrEmpty(vm.TranslatedText))
+            {
+                lock (observedTranslatedStreamUpdates) observedTranslatedStreamUpdates.Add(vm.TranslatedText);
+                if (vm.TranslatedText == "คำแปลตอนหนึ่ง")
+                {
+                    firstDeltaObservedOnVm.TrySetResult();
+                }
+            }
+        };
+
+        vm.Chapters[0].IsSelected = true;
+        vm.Chapters[1].IsSelected = true;
+        vm.Chapters[2].IsSelected = true;
+        vm.NotifyChapterSelectionChanged();
+
+        var translateTask = vm.StartTranslationAsync();
+        await ch1Entered.Task;
+        await ch2Entered.Task;
+
+        // While Ch 1 and Ch 2 are both active concurrently, SelectedChapter stays anchored on Ch 1
+        Assert.True(maxActive >= 2);
+        Assert.Equal(vm.Chapters[0].Id, vm.SelectedChapter!.Id);
+
+        releaseAll.TrySetResult();
+        await translateTask;
+
+        Assert.False(vm.IsTranslating);
+        Assert.Equal(vm.Chapters[0].Id, vm.SelectedChapter!.Id);
+        Assert.Equal("คำแปลตอนหนึ่ง\nต่อท้ายทันที", vm.Chapters[0].TranslatedText);
+        Assert.Equal("คำแปลตอนสอง", vm.Chapters[1].TranslatedText);
+        Assert.Equal("คำแปลตอนสาม", vm.Chapters[2].TranslatedText);
+        Assert.All(vm.Chapters, c => Assert.Equal(ChapterStatus.Translated, c.Status));
+
+        // WordByWord emitted partial streaming text before final assembly for Ch 1
+        Assert.Contains(observedTranslatedStreamUpdates, t => t == "คำแปลตอนหนึ่ง");
+
+        var glossary = await _repository.GetGlossaryByStoryAsync(story.Id);
+        Assert.Contains(glossary, g => g.SourceTerm == "Valoria" && g.TargetTerm == "วาโลเรีย");
+    }
+
+    [Fact]
+    public async Task StartTranslationAsync_ParallelChapters_FailFastCancelsSiblingsAndPersistsCompletedChapter()
+    {
+        var story = new Story { Title = "Parallel FailFast Chapters Story" };
+        story.Id = await _repository.InsertStoryAsync(story);
+
+        var ch1 = new Chapter { StoryId = story.Id, Ordinal = 1, Title = "ตอนที่ 1", OriginalText = "First safe chapter.", Status = ChapterStatus.NotTranslated };
+        var ch2 = new Chapter { StoryId = story.Id, Ordinal = 2, Title = "ตอนที่ 2", OriginalText = "Second failing chapter.", Status = ChapterStatus.NotTranslated };
+        var ch3 = new Chapter { StoryId = story.Id, Ordinal = 3, Title = "ตอนที่ 3", OriginalText = "Third queued chapter.", Status = ChapterStatus.NotTranslated };
+        ch1.Id = await _repository.InsertChapterAsync(ch1);
+        ch2.Id = await _repository.InsertChapterAsync(ch2);
+        ch3.Id = await _repository.InsertChapterAsync(ch3);
+
+        var ch1Done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fakeLlm = new DelegateStreamLlmClient(StreamReplyAsync);
+
+        async IAsyncEnumerable<string> StreamReplyAsync(
+            List<ChatMessage> messages,
+            [EnumeratorCancellation] CancellationToken ct)
+        {
+            string targetSection = ExtractTargetSection(messages[^1].Content);
+            if (targetSection.Contains("First safe chapter."))
+            {
+                await Task.CompletedTask;
+                yield return "ตอนหนึ่งรอดแล้ว";
+                yield break;
+            }
+            if (targetSection.Contains("Second failing chapter."))
+            {
+                await ch1Done.Task;
+                throw new InvalidOperationException("API Fatal Boom");
+            }
+            await Task.Delay(TimeSpan.FromSeconds(30), ct);
+            yield return "ไม่ควรสำเร็จ";
+        }
+
+        var settings = new AppSettings { MaxParallelChapters = 2, EnableAutoGlossaryScan = false };
+        var vm = new MainViewModel(settings, _database, deferInitialLoad: true)
+        {
+            LlmClientFactory = _ => fakeLlm
+        };
+        vm.SelectedStory = story;
+        for (int i = 0; i < 20 && vm.Chapters.Count < 3; i++) await Task.Delay(25);
+
+        vm.Chapters[0].PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(Chapter.Status) && vm.Chapters[0].Status == ChapterStatus.Translated)
+            {
+                ch1Done.TrySetResult();
+            }
+        };
+
+        vm.Chapters[0].IsSelected = true;
+        vm.Chapters[1].IsSelected = true;
+        vm.Chapters[2].IsSelected = true;
+        vm.NotifyChapterSelectionChanged();
+
+        await vm.StartTranslationAsync();
+
+        Assert.False(vm.IsTranslating);
+        Assert.True(vm.HasError);
+        Assert.Contains("API Fatal Boom", vm.LastErrorDetails);
+
+        var dbChapters = await _repository.GetChaptersByStoryAsync(story.Id);
+        Assert.Equal(ChapterStatus.Translated, dbChapters[0].Status);
+        Assert.Equal("ตอนหนึ่งรอดแล้ว", dbChapters[0].TranslatedText);
+        Assert.Equal(ChapterStatus.NotTranslated, dbChapters[2].Status);
+    }
+
+    private static string ExtractTargetSection(string userPrompt)
+    {
+        const string marker = "### ข้อความที่ต้องแปล:";
+        int idx = userPrompt.LastIndexOf(marker, StringComparison.Ordinal);
+        return idx >= 0 ? userPrompt.Substring(idx) : userPrompt;
+    }
+
+    private sealed class DelegateStreamLlmClient : ILlmClient
+    {
+        private readonly Func<List<ChatMessage>, CancellationToken, IAsyncEnumerable<string>> _handler;
+        public DelegateStreamLlmClient(Func<List<ChatMessage>, CancellationToken, IAsyncEnumerable<string>> handler) => _handler = handler;
+
+        public Task<(bool Success, string Message)> TestConnectionAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult((true, "OK"));
+
+        public Task<List<ModelInfo>> GetModelsAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(new List<ModelInfo>());
+
+        public IAsyncEnumerable<string> StreamChatAsync(
+            IEnumerable<ChatMessage> messages,
+            float temperature = 0.3f,
+            CancellationToken cancellationToken = default)
+            => _handler(new List<ChatMessage>(messages), cancellationToken);
+    }
+
     private sealed class GatedQueueLlmClient : ILlmClient
     {
         private readonly Queue<Func<IEnumerable<ChatMessage>, CancellationToken, Task<string>>> _handlers;

@@ -590,143 +590,146 @@ public class TranslationPipelineTests : IDisposable
     }
 
     [Fact]
-    public async Task TranslateChapterAsync_ParallelChunks_RunsConcurrentlyAndAssemblesContiguousOrder()
+    public async Task LlmClient_StreamChatAsync_RetriesTransient502And504()
     {
-        var story = new Story { Title = "Parallel Order Story" };
-        story.Id = await _repository.InsertStoryAsync(story);
+        int calls = 0;
+        var delays = new List<TimeSpan>();
 
-        var chapter = new Chapter
+        var handler = new DelegateHttpHandler(_ =>
         {
-            StoryId = story.Id,
-            Ordinal = 1,
-            Title = "Ch 1",
-            OriginalText = "First chunk alpha.\n\nSecond chunk beta.\n\nThird chunk gamma."
+            calls++;
+            if (calls == 1)
+            {
+                return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.BadGateway));
+            }
+            if (calls == 2)
+            {
+                return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.GatewayTimeout));
+            }
+
+            string sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ผ่านแล้ว\"}}]}\n\ndata: [DONE]\n\n";
+            return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent(sse, System.Text.Encoding.UTF8, "text/event-stream")
+            });
+        });
+
+        using var httpClient = new System.Net.Http.HttpClient(handler);
+        var client = new LlmClient(new AppSettings { BaseUrl = "http://localhost:11434/v1", ModelName = "test-model" }, httpClient)
+        {
+            DelayAsync = (d, _) => { delays.Add(d); return Task.CompletedTask; }
         };
-        chapter.Id = await _repository.InsertChapterAsync(chapter);
 
-        var chunk0Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var chunk1Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseChunk0 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var chunk1Completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int active = 0;
-        int maxActive = 0;
-
-        var llm = new ParallelTestLlmClient(async (messages, ct) =>
+        var sb = new System.Text.StringBuilder();
+        await foreach (var delta in client.StreamChatAsync(new[] { new ChatMessage("user", "hi") }, 0.3f))
         {
-            int cur = Interlocked.Increment(ref active);
-            while (true)
-            {
-                int prevMax = Volatile.Read(ref maxActive);
-                if (cur <= prevMax || Interlocked.CompareExchange(ref maxActive, cur, prevMax) == prevMax) break;
-            }
-            try
-            {
-                string prompt = messages[1].Content;
-                if (prompt.Contains("### ข้อความที่ต้องแปล:\nFirst chunk alpha.") || prompt.Contains("### ข้อความที่ต้องแปล:\r\nFirst chunk alpha."))
-                {
-                    chunk0Entered.TrySetResult();
-                    await chunk1Entered.Task;
-                    await releaseChunk0.Task;
-                    return "ชิ้นหนึ่ง";
-                }
-                if (prompt.Contains("### ข้อความที่ต้องแปล:\nSecond chunk beta.") || prompt.Contains("### ข้อความที่ต้องแปล:\r\nSecond chunk beta."))
-                {
-                    chunk1Entered.TrySetResult();
-                    return "ชิ้นสอง";
-                }
-                return "ชิ้นสาม";
-            }
-            finally
-            {
-                Interlocked.Decrement(ref active);
-            }
-        });
+            sb.Append(delta);
+        }
 
-        var settings = new AppSettings { MaxChunkWords = 3, MaxParallelChunks = 3 };
-        var pipeline = new TranslationPipeline(_repository, llm, settings);
-
-        var progressReports = new List<TranslationProgressInfo>();
-        var progress = new SyncProgress<TranslationProgressInfo>(info =>
-        {
-            lock (progressReports) progressReports.Add(info);
-            if (info.FullCurrentChunkText == "ชิ้นสอง")
-            {
-                chunk1Completed.TrySetResult();
-            }
-        });
-
-        var task = pipeline.TranslateChapterAsync(story, chapter, progress);
-
-        await chunk0Entered.Task;
-        await chunk1Completed.Task;
-
-        // Chunk 1 finished before Chunk 0: Chunk 1 is already saved in DB, but UI text has NOT jumped ahead
-        var midChunks = await _repository.GetChunksByChapterAsync(chapter.Id);
-        Assert.False(midChunks[0].IsCompleted);
-        Assert.True(midChunks[1].IsCompleted);
-        Assert.Equal("ชิ้นสอง", midChunks[1].TranslatedText);
-        Assert.Equal(string.Empty, chapter.TranslatedText);
-
-        releaseChunk0.TrySetResult();
-        await task;
-
-        Assert.True(maxActive >= 2);
-        Assert.Equal("ชิ้นหนึ่ง\n\nชิ้นสอง\n\nชิ้นสาม", chapter.TranslatedText);
-        Assert.Equal(ChapterStatus.Translated, chapter.Status);
+        Assert.Equal("ผ่านแล้ว", sb.ToString());
+        Assert.Equal(3, calls);
+        Assert.Equal(new[] { TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4) }, delays);
     }
 
     [Fact]
-    public async Task TranslateChapterAsync_ParallelChunks_AttachesPreviousTranslationContextWhenPreviousFinished()
+    public async Task LlmClient_StreamChatAsync_ThrowsClearErrorOnInStreamSseError()
     {
-        var story = new Story { Title = "Parallel Context Story" };
-        story.Id = await _repository.InsertStoryAsync(story);
-
-        var chapter = new Chapter
+        string sse = "data: {\"error\":{\"message\":\"Quota exceeded during stream\"}}\n\n";
+        var handler = new DelegateHttpHandler(_ => Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
         {
-            StoryId = story.Id,
-            Ordinal = 1,
-            Title = "Ch 1",
-            OriginalText = "First chunk alpha.\n\nSecond chunk beta.\n\nThird chunk gamma."
-        };
-        chapter.Id = await _repository.InsertChapterAsync(chapter);
+            Content = new System.Net.Http.StringContent(sse, System.Text.Encoding.UTF8, "text/event-stream")
+        }));
 
-        var chunk0Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var chunk2PromptTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var httpClient = new System.Net.Http.HttpClient(handler);
+        var client = new LlmClient(new AppSettings { BaseUrl = "http://localhost:11434/v1", ModelName = "test-model" }, httpClient);
 
-        var llm = new ParallelTestLlmClient(async (messages, ct) =>
+        var ex = await Assert.ThrowsAsync<Exception>(async () =>
         {
-            string prompt = messages[1].Content;
-            if (prompt.Contains("### ข้อความที่ต้องแปล:\nFirst chunk alpha.") || prompt.Contains("### ข้อความที่ต้องแปล:\r\nFirst chunk alpha."))
+            await foreach (var _ in client.StreamChatAsync(new[] { new ChatMessage("user", "hi") }, 0.3f))
             {
-                await chunk0Hold.Task;
-                return "คำแปลหนึ่ง";
             }
-            if (prompt.Contains("### ข้อความที่ต้องแปล:\nSecond chunk beta.") || prompt.Contains("### ข้อความที่ต้องแปล:\r\nSecond chunk beta."))
-            {
-                return "คำแปลสองสำหรับอ้างอิง";
-            }
-
-            chunk2PromptTcs.TrySetResult(prompt);
-            chunk0Hold.TrySetResult();
-            return "คำแปลสาม";
         });
 
-        // MaxParallelChunks = 2: Chunk 0 and Chunk 1 run first; Chunk 1 finishes & saves, freeing a slot for Chunk 2!
-        var settings = new AppSettings { MaxChunkWords = 3, MaxParallelChunks = 2 };
-        var pipeline = new TranslationPipeline(_repository, llm, settings);
-
-        await pipeline.TranslateChapterAsync(story, chapter, new Progress<TranslationProgressInfo>());
-
-        string chunk2Prompt = await chunk2PromptTcs.Task;
-        Assert.Contains("Second chunk beta.", chunk2Prompt);
-        Assert.Contains("คำแปลสองสำหรับอ้างอิง", chunk2Prompt);
-        Assert.Equal("คำแปลหนึ่ง\n\nคำแปลสองสำหรับอ้างอิง\n\nคำแปลสาม", chapter.TranslatedText);
+        Assert.Contains("Quota exceeded during stream", ex.Message);
     }
 
     [Fact]
-    public async Task TranslateChapterAsync_ParallelChunks_FailFastPreservesAlreadyCompletedChunk()
+    public async Task LlmClient_StreamChatAsync_ThrowsClearErrorOnFinishReasonLength()
     {
-        var story = new Story { Title = "Parallel FailFast Story" };
+        string sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ส่วนหนึ่ง\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n";
+        var handler = new DelegateHttpHandler(_ => Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new System.Net.Http.StringContent(sse, System.Text.Encoding.UTF8, "text/event-stream")
+        }));
+
+        using var httpClient = new System.Net.Http.HttpClient(handler);
+        var client = new LlmClient(new AppSettings { BaseUrl = "http://localhost:11434/v1", ModelName = "test-model" }, httpClient);
+
+        var received = new List<string>();
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await foreach (var delta in client.StreamChatAsync(new[] { new ChatMessage("user", "hi") }, 0.3f))
+            {
+                received.Add(delta);
+            }
+        });
+
+        Assert.Equal(new[] { "ส่วนหนึ่ง" }, received);
+        Assert.Contains("finish_reason: length", ex.Message);
+    }
+
+    [Fact]
+    public async Task LlmClient_StreamChatAsync_ThrowsOnMidStreamIdleTimeout()
+    {
+        var handler = new DelegateHttpHandler(_ => Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new System.Net.Http.StreamContent(new HangingAfterChunkStream("data: {\"choices\":[{\"delta\":{\"content\":\"เริ่ม\"}}]}\n\n"))
+        }));
+
+        using var httpClient = new System.Net.Http.HttpClient(handler);
+        var client = new LlmClient(new AppSettings { BaseUrl = "http://localhost:11434/v1", ModelName = "test-model" }, httpClient)
+        {
+            StreamReadTimeoutOverride = TimeSpan.FromMilliseconds(80)
+        };
+
+        var received = new List<string>();
+        var ex = await Assert.ThrowsAsync<Exception>(async () =>
+        {
+            await foreach (var delta in client.StreamChatAsync(new[] { new ChatMessage("user", "hi") }, 0.3f))
+            {
+                received.Add(delta);
+            }
+        });
+
+        Assert.Equal(new[] { "เริ่ม" }, received);
+        Assert.Contains("Stream Timeout", ex.Message);
+    }
+
+    [Fact]
+    public async Task LlmClient_StreamChatAsync_IgnoresMetadataChunkWithoutDelta()
+    {
+        string sse = "data: {\"id\":\"123\",\"choices\":[{\"index\":0,\"finish_reason\":null}],\"usage\":{\"total_tokens\":10}}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"โอเค\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        var handler = new DelegateHttpHandler(_ => Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new System.Net.Http.StringContent(sse, System.Text.Encoding.UTF8, "text/event-stream")
+        }));
+
+        using var httpClient = new System.Net.Http.HttpClient(handler);
+        var client = new LlmClient(new AppSettings { BaseUrl = "http://localhost:11434/v1", ModelName = "test-model" }, httpClient);
+
+        var sb = new System.Text.StringBuilder();
+        await foreach (var delta in client.StreamChatAsync(new[] { new ChatMessage("user", "hi") }, 0.3f))
+        {
+            sb.Append(delta);
+        }
+
+        Assert.Equal("โอเค", sb.ToString());
+    }
+
+    [Fact]
+    public async Task TranslateChapterAsync_WhitespaceOnlyCompletedChunk_RetranslatesInsteadOfSkipping()
+    {
+        var story = new Story { Title = "Whitespace Chunk Story" };
         story.Id = await _repository.InsertStoryAsync(story);
 
         var chapter = new Chapter
@@ -734,49 +737,59 @@ public class TranslationPipelineTests : IDisposable
             StoryId = story.Id,
             Ordinal = 1,
             Title = "Ch 1",
-            OriginalText = "First chunk alpha.\n\nSecond chunk beta."
+            OriginalText = "First paragraph here."
         };
         chapter.Id = await _repository.InsertChapterAsync(chapter);
 
-        var chunk0Done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var llm = new ParallelTestLlmClient(async (messages, ct) =>
-        {
-            string prompt = messages[1].Content;
-            if (prompt.Contains("### ข้อความที่ต้องแปล:\nFirst chunk alpha.") || prompt.Contains("### ข้อความที่ต้องแปล:\r\nFirst chunk alpha."))
-            {
-                return "ชิ้นหนึ่งรอดแล้ว";
-            }
+        var settings = new AppSettings { MaxChunkWords = 50 };
+        var splitTexts = Chunker.SplitIntoChunks(chapter.OriginalText, settings.MaxChunkWords);
+        await _repository.SaveChunksAsync(chapter.Id, splitTexts);
+        var chunks = await _repository.GetChunksByChapterAsync(chapter.Id);
+        chunks[0].TranslatedText = "   ";
+        chunks[0].IsCompleted = true;
+        await _repository.UpdateChunkAsync(chunks[0]);
 
-            await chunk0Done.Task;
-            throw new InvalidOperationException("Boom on chunk 2");
-        });
-
-        var settings = new AppSettings { MaxChunkWords = 3, MaxParallelChunks = 2 };
+        var llm = new QueueLlmClient("คำแปลจริง");
         var pipeline = new TranslationPipeline(_repository, llm, settings);
 
-        var progress = new SyncProgress<TranslationProgressInfo>(info =>
-        {
-            if (info.FullCurrentChunkText == "ชิ้นหนึ่งรอดแล้ว")
-            {
-                chunk0Done.TrySetResult();
-            }
-        });
+        bool translated = await pipeline.TranslateChapterAsync(story, chapter, new Progress<TranslationProgressInfo>());
 
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            pipeline.TranslateChapterAsync(story, chapter, progress));
-        Assert.Equal("Boom on chunk 2", ex.Message);
-
-        var dbChunks = await _repository.GetChunksByChapterAsync(chapter.Id);
-        Assert.True(dbChunks[0].IsCompleted);
-        Assert.Equal("ชิ้นหนึ่งรอดแล้ว", dbChunks[0].TranslatedText);
-        Assert.False(dbChunks[1].IsCompleted);
+        Assert.True(translated);
+        Assert.Equal(1, llm.CallCount);
+        Assert.Equal("คำแปลจริง", chapter.TranslatedText);
     }
 
-    private sealed class SyncProgress<T> : IProgress<T>
+    private sealed class HangingAfterChunkStream : Stream
     {
-        private readonly Action<T> _action;
-        public SyncProgress(Action<T> action) => _action = action;
-        public void Report(T value) => _action(value);
+        private readonly byte[] _initial;
+        private int _offset;
+
+        public HangingAfterChunkStream(string initialText) => _initial = System.Text.Encoding.UTF8.GetBytes(initialText);
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_offset < _initial.Length)
+            {
+                int toCopy = Math.Min(buffer.Length, _initial.Length - _offset);
+                _initial.AsMemory(_offset, toCopy).CopyTo(buffer);
+                _offset += toCopy;
+                return toCopy;
+            }
+
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
     }
 
     private sealed class DelegateHttpHandler : System.Net.Http.HttpMessageHandler
@@ -805,34 +818,6 @@ public class TranslationPipelineTests : IDisposable
             if (n == 0) _onEof();
             return n;
         }
-    }
-
-    private sealed class ParallelTestLlmClient : ILlmClient
-    {
-        private readonly Func<List<ChatMessage>, CancellationToken, Task<string>> _handler;
-        public ParallelTestLlmClient(Func<List<ChatMessage>, CancellationToken, Task<string>> handler) => _handler = handler;
-
-        public IAsyncEnumerable<string> StreamChatAsync(
-            IEnumerable<ChatMessage> messages,
-            float temperature,
-            CancellationToken cancellationToken = default)
-            => StreamChatAsync(messages, temperature, null, cancellationToken);
-
-        public async IAsyncEnumerable<string> StreamChatAsync(
-            IEnumerable<ChatMessage> messages,
-            float temperature,
-            string? modelOverride,
-            [EnumeratorCancellation] CancellationToken cancellationToken = default)
-        {
-            string reply = await _handler(new List<ChatMessage>(messages), cancellationToken);
-            yield return reply;
-        }
-
-        public Task<List<ModelInfo>> GetModelsAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult(new List<ModelInfo>());
-
-        public Task<(bool Success, string Message)> TestConnectionAsync(CancellationToken cancellationToken = default)
-            => Task.FromResult((true, "OK"));
     }
 
     private sealed class CancelOnSecondCallLlmClient : ILlmClient

@@ -35,6 +35,7 @@ public class LlmClient : ILlmClient
 
     internal HttpClient HttpClientInstance => _httpClient;
     internal Func<TimeSpan, CancellationToken, Task>? DelayAsync { get; set; }
+    internal TimeSpan? StreamReadTimeoutOverride { get; set; }
 
     private static SocketsHttpHandler CreateSharedHandler()
     {
@@ -236,11 +237,12 @@ public class LlmClient : ILlmClient
 
         using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var reader = new StreamReader(stream, Encoding.UTF8);
+        TimeSpan streamIdleTimeout = StreamReadTimeoutOverride ?? GetRequestTimeout();
 
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string? line = await reader.ReadLineAsync(cancellationToken);
+            string? line = await ReadLineWithIdleTimeoutAsync(reader, streamIdleTimeout, url, json, cancellationToken);
             if (line == null) break;
             if (string.IsNullOrWhiteSpace(line)) continue;
 
@@ -255,31 +257,95 @@ public class LlmClient : ILlmClient
                     break;
                 }
 
-                string? chunkText = null;
+                JsonDocument? doc = null;
                 try
                 {
-                    using var doc = JsonDocument.Parse(dataSpan.ToString());
-                    if (doc.RootElement.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0)
+                    doc = JsonDocument.Parse(dataSpan.ToString());
+                }
+                catch (JsonException)
+                {
+                    // ข้ามบรรทัด JSON ที่ผิดรูปแบบ
+                    continue;
+                }
+
+                string? chunkText = null;
+                bool truncatedByLength = false;
+                using (doc)
+                {
+                    if (doc.RootElement.TryGetProperty("error", out var errorProp))
                     {
-                        var delta = choices[0].GetProperty("delta");
-                        if (delta.TryGetProperty("content", out var contentProp))
+                        string errMsg = errorProp.ValueKind == JsonValueKind.Object &&
+                                        errorProp.TryGetProperty("message", out var msgProp)
+                            ? (msgProp.GetString() ?? errorProp.ToString())
+                            : errorProp.ToString();
+                        throw new Exception($"AI Server ส่งข้อผิดพลาดระหว่างสตรีม: {errMsg}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{json}");
+                    }
+
+                    if (doc.RootElement.TryGetProperty("choices", out var choices) &&
+                        choices.ValueKind == JsonValueKind.Array &&
+                        choices.GetArrayLength() > 0)
+                    {
+                        var firstChoice = choices[0];
+                        if (firstChoice.TryGetProperty("delta", out var delta) &&
+                            delta.ValueKind == JsonValueKind.Object &&
+                            delta.TryGetProperty("content", out var contentProp) &&
+                            contentProp.ValueKind == JsonValueKind.String)
                         {
                             chunkText = contentProp.GetString();
                         }
+
+                        if (firstChoice.TryGetProperty("finish_reason", out var frProp) &&
+                            frProp.ValueKind == JsonValueKind.String &&
+                            string.Equals(frProp.GetString(), "length", StringComparison.OrdinalIgnoreCase))
+                        {
+                            truncatedByLength = true;
+                        }
                     }
-                }
-                catch
-                {
-                    // ข้ามบรรทัด JSON ที่ผิดรูปแบบ
                 }
 
                 if (!string.IsNullOrEmpty(chunkText))
                 {
                     yield return chunkText;
                 }
+
+                if (truncatedByLength)
+                {
+                    throw new InvalidOperationException($"คำแปลถูกตัดจบกลางคันเนื่องจากถึงขีดจำกัดความยาว (finish_reason: length) กรุณาเพิ่มค่า Max Tokens หรือลดขนาด Chunk ในหน้าตั้งค่า\n\n[Debug Info]\nEndpoint: {url}");
+                }
             }
         }
     }
+
+    private static async Task<string?> ReadLineWithIdleTimeoutAsync(
+        StreamReader reader,
+        TimeSpan idleTimeout,
+        string url,
+        string json,
+        CancellationToken cancellationToken)
+    {
+        using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        idleCts.CancelAfter(idleTimeout);
+        try
+        {
+            return await reader.ReadLineAsync(idleCts.Token);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new Exception($"การเชื่อมต่อไปยัง AI หมดเวลาระหว่างรับข้อมูล (Stream Timeout)\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{json}", ex);
+        }
+    }
+
+    private static bool IsTransientStatusCode(HttpStatusCode statusCode) => statusCode switch
+    {
+        HttpStatusCode.RequestTimeout => true,       // 408
+        HttpStatusCode.TooManyRequests => true,      // 429
+        HttpStatusCode.InternalServerError => true,  // 500
+        HttpStatusCode.BadGateway => true,           // 502
+        HttpStatusCode.ServiceUnavailable => true,   // 503
+        HttpStatusCode.GatewayTimeout => true,       // 504
+        (HttpStatusCode)529 => true,                 // 529 (Overloaded)
+        _ => false
+    };
 
     private async Task<HttpResponseMessage> SendChatWithTransientRetryAsync(
         string url,
@@ -293,8 +359,7 @@ public class LlmClient : ILlmClient
             ApplyHeaders(request);
 
             HttpResponseMessage response = await SendChatRequestAsync(request, url, json, cancellationToken);
-            if ((response.StatusCode == HttpStatusCode.TooManyRequests || response.StatusCode == HttpStatusCode.ServiceUnavailable)
-                && attempt < MaxTransientRetries)
+            if (IsTransientStatusCode(response.StatusCode) && attempt < MaxTransientRetries)
             {
                 TimeSpan delay = GetTransientRetryDelay(response, attempt);
                 try { await response.Content.ReadAsStringAsync(cancellationToken); } catch { }

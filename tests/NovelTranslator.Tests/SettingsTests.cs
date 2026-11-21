@@ -560,28 +560,28 @@ public class SettingsTests
     }
 
     [Fact]
-    public void SettingsViewModel_MaxParallelChunks_DefaultsClampsAndResets()
+    public void SettingsViewModel_MaxParallelChapters_DefaultsClampsAndResets()
     {
         var settings = new AppSettings();
-        Assert.Equal(1, settings.MaxParallelChunks);
+        Assert.Equal(1, settings.MaxParallelChapters);
 
         var vm = new SettingsViewModel(settings);
-        Assert.Equal(1, vm.MaxParallelChunks);
+        Assert.Equal(1, vm.MaxParallelChapters);
 
-        vm.MaxParallelChunks = 99;
+        vm.MaxParallelChapters = 99;
         vm.ApplyToSettings();
-        Assert.Equal(8, settings.MaxParallelChunks);
+        Assert.Equal(8, settings.MaxParallelChapters);
 
-        vm.MaxParallelChunks = 0;
+        vm.MaxParallelChapters = 0;
         vm.ApplyToSettings();
-        Assert.Equal(1, settings.MaxParallelChunks);
+        Assert.Equal(1, settings.MaxParallelChapters);
 
-        vm.MaxParallelChunks = 4;
+        vm.MaxParallelChapters = 4;
         vm.ApplyToSettings();
-        Assert.Equal(4, settings.MaxParallelChunks);
+        Assert.Equal(4, settings.MaxParallelChapters);
 
         vm.ResetAiParameters();
-        Assert.Equal(1, vm.MaxParallelChunks);
+        Assert.Equal(1, vm.MaxParallelChapters);
     }
 
     private sealed class StubModelHandler : System.Net.Http.HttpMessageHandler

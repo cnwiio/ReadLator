@@ -103,7 +103,7 @@ public partial class SettingsViewModel : ObservableObject
     private int _maxChunkWords = 600;
 
     [ObservableProperty]
-    private int _maxParallelChunks = 1;
+    private int _maxParallelChapters = 1;
 
     [ObservableProperty]
     private int _contextParagraphCount = 2;
@@ -422,7 +422,7 @@ public partial class SettingsViewModel : ObservableObject
         FrequencyPenalty = Math.Clamp(settings.FrequencyPenalty, -2.0f, 2.0f);
         RequestTimeoutSeconds = Math.Clamp(settings.RequestTimeoutSeconds > 0 ? settings.RequestTimeoutSeconds : 300, 10, 3600);
         MaxChunkWords = settings.MaxChunkWords;
-        MaxParallelChunks = Math.Clamp(settings.MaxParallelChunks > 0 ? settings.MaxParallelChunks : 1, 1, 8);
+        MaxParallelChapters = Math.Clamp(settings.MaxParallelChapters > 0 ? settings.MaxParallelChapters : 1, 1, 8);
         ContextParagraphCount = settings.ContextParagraphCount;
         CustomSystemPrompt = LoadPromptOrDefault(settings.CustomSystemPrompt, PromptBuilder.DefaultSystemPromptTemplate);
         CustomPolishSystemPrompt = LoadPromptOrDefault(settings.CustomPolishSystemPrompt, PromptBuilder.DefaultPolishSystemPromptTemplate);
@@ -476,7 +476,7 @@ public partial class SettingsViewModel : ObservableObject
         FrequencyPenalty = 0.0f;
         RequestTimeoutSeconds = 300;
         MaxChunkWords = 600;
-        MaxParallelChunks = 1;
+        MaxParallelChapters = 1;
     }
 
     [RelayCommand]
@@ -762,7 +762,7 @@ public partial class SettingsViewModel : ObservableObject
         target.FrequencyPenalty = (float)Math.Round(Math.Clamp(FrequencyPenalty, -2.0f, 2.0f), 2);
         target.RequestTimeoutSeconds = Math.Clamp(RequestTimeoutSeconds > 0 ? RequestTimeoutSeconds : 300, 10, 3600);
         target.MaxChunkWords = Math.Clamp(MaxChunkWords > 0 ? MaxChunkWords : 600, 50, 10000);
-        target.MaxParallelChunks = Math.Clamp(MaxParallelChunks > 0 ? MaxParallelChunks : 1, 1, 8);
+        target.MaxParallelChapters = Math.Clamp(MaxParallelChapters > 0 ? MaxParallelChapters : 1, 1, 8);
         target.ContextParagraphCount = Math.Clamp(ContextParagraphCount, 0, 20);
         target.CustomSystemPrompt = NormalizeCustomPrompt(CustomSystemPrompt, PromptBuilder.DefaultSystemPromptTemplate);
         target.CustomPolishSystemPrompt = NormalizeCustomPrompt(CustomPolishSystemPrompt, PromptBuilder.DefaultPolishSystemPromptTemplate);
