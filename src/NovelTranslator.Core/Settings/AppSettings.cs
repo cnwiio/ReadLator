@@ -189,8 +189,23 @@ public class AppSettings
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private static readonly object FileLock = new();
 
+    /// <summary>
+    /// Optional path override used by automated tests to avoid mutating the user's real settings.json.
+    /// </summary>
+    public static string? SettingsFilePathOverride { get; set; }
+
     public static string GetSettingsFilePath()
     {
+        if (!string.IsNullOrWhiteSpace(SettingsFilePathOverride))
+        {
+            string? overrideDir = Path.GetDirectoryName(SettingsFilePathOverride);
+            if (!string.IsNullOrEmpty(overrideDir) && !Directory.Exists(overrideDir))
+            {
+                Directory.CreateDirectory(overrideDir);
+            }
+            return SettingsFilePathOverride;
+        }
+
         string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         string folder = Path.Combine(appData, "NovelTranslator");
         if (!Directory.Exists(folder))
@@ -200,9 +215,9 @@ public class AppSettings
         return Path.Combine(folder, "settings.json");
     }
 
-    public static AppSettings Load()
+    public static AppSettings Load(string? customPath = null)
     {
-        string path = GetSettingsFilePath();
+        string path = string.IsNullOrWhiteSpace(customPath) ? GetSettingsFilePath() : customPath;
         lock (FileLock)
         {
             if (File.Exists(path))

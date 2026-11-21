@@ -5,7 +5,7 @@
 
 ---
 
-## สถานะสิ่งที่แก้ไขเสร็จแล้วใน v7.14 & v7.15
+## สถานะสิ่งที่แก้ไขเสร็จแล้วใน v7.14 – v7.16
 
 | รายการ | เวอร์ชันที่แก้ | สถานะ |
 |---|---|---|
@@ -13,6 +13,7 @@
 | `IsCompleted` check mismatch (`!IsNullOrWhiteSpace`) | v7.14 | ✅ แก้ไขแล้ว (`TranslationPipeline.cs`) |
 | Parallel Chapters + `PRAGMA busy_timeout = 5000` + `isPipelineActive` guard | v7.14 | ✅ แก้ไขแล้ว (`MainViewModel.cs`, `NovelDatabase.cs`, `AppSettings.cs`) |
 | **Must Fix #1–#12** (Close flush/recovery, Translation guards, Save lock guard, Parallel Glossary dedup, Cancel background scan, Settings snapshot, Mid-stream 0-token retry, Auto-split on `finish_reason: length`, Non-streaming JSON, Reasoning 400 fallback + `reasoning_content`, Versioned endpoint URL, Search & Replace `ChapterChunks` sync) | **v7.15** | ✅ แก้ไข & ตรวจผ่าน 12/12 ([audit-baseline-v7.14.md](file:///d:/Work/Other/ReadLator/audit-baseline-v7.14.md)) |
+| **Should Fix #13–#21 + Test Settings Isolation + Designer Report** (Repetition loop check, Retry Temp nudge, `Chunker` single-`\n`/CJK/unclosed quote/abbreviations, `OutputValidator` multi-lang/CJK/case-insensitive Glossary, `<thought>`/trailing note/single-line fence, Context Echo strip + Glossary missing warning, UI Chunk Warnings, `RetranslateParagraph` upgrade + Chunk sync, Balanced Thai Glossary truncation + robust JSON array, แยก settings ของชุดทดสอบไม่ให้ทับ `%APPDATA%`) | **v7.16** | ✅ แก้ไข & ตรวจผ่าน 21/21 + Live AI Benchmark ([test-report.md](file:///d:/Work/Other/ReadLator/test-report.md)) |
 
 ---
 
@@ -32,15 +33,15 @@
 | **✅ Fixed (v7.15)** | **10** | Reasoning Models (`o1`/`o3`/`gpt-5`/`R1`/`QwQ`) | `LlmClient.cs` | ✅ HTTP 400 fallback (`max_tokens` → `max_completion_tokens`, ตัด `temperature`) และข้าม `reasoning_content`/`reasoning` โดยไม่ปนคำแปล |
 | **✅ Fixed (v7.15)** | **11** | `BuildEndpointUrl` พังกับ URL ที่มี Version อื่น | `LlmClient.cs` | ✅ ตัด `/chat/completions` & `/models` ท้ายและตรวจ version path (`/v4`, `/v1beta/openai`, ฯลฯ) ด้วย regex |
 | **✅ Fixed (v7.15)** | **12** | Search & Replace ไม่อัปเดต `ChapterChunks` | `SearchReplaceViewModel.cs` / `NovelRepository.cs` | ✅ อัปเดตทั้ง `Chapters` และ `ChapterChunks` ใน transaction เดียวกันผ่าน `ReplaceTranslatedTextInChapterAndChunksAsync` |
-| **🟡 Should Fix** | **13** | ไม่มีตัวตรวจจับ AI วนลูปคำซ้ำ (Repetition Loop) | `OutputValidator.cs` | โมเดลค้างพิมพ์ประโยคเดิมซ้ำ 5–20 รอบผ่านตัวตรวจความยาวได้ปกติ |
-| **🟡 Should Fix** | **14** | Retry ใช้ `Temperature` ต่ำเท่าเดิม | `TranslationPipeline.cs` | แปลผิดรอบแรกแล้วลองใหม่ด้วย temp 0.1–0.3 เดิม มักได้คำแปลเดิมซ้ำ |
-| **🟡 Should Fix** | **15** | `Chunker` พังกับนิยาย `\n` เดี่ยว, CJK, และ Quote ไม่ปิด | `Chunker.cs` | ย่อหน้า `\n` เดียวถูกยุบเป็นช่องว่าง; ภาษาจีน/ญี่ปุ่นนับคำผิดล้น Chunk; Quote ไม่ปิดล็อกทั้งย่อหน้า |
-| **🟡 Should Fix** | **16** | `OutputValidator` English Ratio และ CJK Leftover | `OutputValidator.cs` | ไม่ข้ามเช็กเมื่อ `TargetLang` เป็น English, ไม่ตรวจอักษร CJK ค้าง, และตัด Glossary แบบ case-sensitive |
-| **🟡 Should Fix** | **17** | `CleanPreamble` พลาด Tag อื่น, Note ท้ายเรื่อง, Fence บรรทัดเดียว | `OutputValidator.cs` | พลาด `<thought>`/`<reasoning>`, คำลงท้าย `หมายเหตุ:` / `Note:`, และ ` ``` ` ที่ไม่มี `\n` ตามหลัง |
-| **🟡 Should Fix** | **18** | ไม่ตรวจ Context Echo และ Glossary ตกหล่น | `OutputValidator.cs` / `TranslationPipeline.cs` | ถ้า AI เผลอแปล `[ต้นฉบับก่อนหน้า]` ซ้ำ หรือลืมใช้คำใน Glossary ระบบไม่รู้ตัว |
-| **🟡 Should Fix** | **19** | Warning ของ Chunk ถูกเก็บลง DB แต่ไม่โชว์ใน UI | `TranslationPipeline.cs` / `MainViewModel.cs` | ผู้ใช้ไม่เคยรู้ว่ามีส่วนที่จำนวนย่อหน้าเพี้ยนหรือลองแปลครบโควต้าแล้วยังไม่ผ่าน |
-| **🟡 Should Fix** | **20** | `RetranslateParagraphAsync` ขาด Validate/Retry/Look-Ahead | `TranslationPipeline.cs` / `MainViewModel.cs` | แปลย่อหน้าเดียวไม่ผ่าน Validator ไม่ Retry ไม่มี Look-Ahead ไม่ส่งบริบทให้ Polish และไม่อัปเดต `ChapterChunks` |
-| **🟡 Should Fix** | **21** | `GlossaryExtractor` ตัดข้อความไทยไม่สมดุล & Parse `[` แรกพลาด | `GlossaryExtractor.cs` | ฝั่งไทยส่งเยอะกว่าอังกฤษหลายเท่า และเจอ `[หมายเหตุ]` ก่อน JSON Array แล้วพัง |
+| **✅ Fixed (v7.16)** | **13** | ไม่มีตัวตรวจจับ AI วนลูปคำซ้ำ (Repetition Loop) | `OutputValidator.cs` | ✅ ตรวจจับประโยค/บรรทัด (`>= 15` ตัวอักษร) ซ้ำติดกัน `>= 4` รอบ พร้อม regex timeout กัน ReDoS |
+| **✅ Fixed (v7.16)** | **14** | Retry ใช้ `Temperature` ต่ำเท่าเดิม | `TranslationPipeline.cs` | ✅ ขยับ temp ขึ้นทีละ `+0.15f` ต่อรอบ Retry (เพดาน `0.8f`) ทั้งแปลทั้งตอนและแปลย่อหน้า |
+| **✅ Fixed (v7.16)** | **15** | `Chunker` พังกับนิยาย `\n` เดี่ยว, CJK, และ Quote ไม่ปิด | `Chunker.cs` | ✅ รักษาบรรทัด `\n` เดี่ยว, นับคำ CJK (`(cjkChars+1)/2`), fallback เมื่อเปิด quote ค้าง, ข้ามคำย่อ (`Mr.`, `Dr.`, `St.`, `...`) และจบประโยค CJK (`。！？`) |
+| **✅ Fixed (v7.16)** | **16** | `OutputValidator` English Ratio และ CJK Leftover | `OutputValidator.cs` | ✅ ข้าม Latin ratio เมื่อ `TargetLang` เป็นอักษรละติน, จับ CJK ค้างเมื่อ `TargetLang` ไม่ใช่ CJK, และยกเว้น Glossary แบบ case-insensitive |
+| **✅ Fixed (v7.16)** | **17** | `CleanPreamble` พลาด Tag อื่น, Note ท้ายเรื่อง, Fence บรรทัดเดียว | `OutputValidator.cs` | ✅ ตัด `<thought>`/`<reasoning>`/`<|thought|>`, แก้ single-line ` ```...``` `, และตัด `หมายเหตุ:`/`Note:` ต่อท้ายเรื่อง |
+| **✅ Fixed (v7.16)** | **18** | ไม่ตรวจ Context Echo และ Glossary ตกหล่น | `OutputValidator.cs` / `TranslationPipeline.cs` | ✅ ตัดย่อหน้าแรกที่ซ้ำท้าย `[คำแปลก่อนหน้า]` อัตโนมัติ และบันทึกคำศัพท์ Glossary ที่ตกหล่นลง Warning โดยไม่เสียโควตา Retry |
+| **✅ Fixed (v7.16)** | **19** | Warning ของ Chunk ถูกเก็บลง DB แต่ไม่โชว์ใน UI | `MainViewModel.cs` | ✅ สรุป `(มีข้อควรตรวจสอบ N ส่วน)` บน `ProgressText` ทั้งตอนแปลเดี่ยว, Parallel, และหลัง Auto-Glossary |
+| **✅ Fixed (v7.16)** | **20** | `RetranslateParagraphAsync` ขาด Validate/Retry/Look-Ahead | `TranslationPipeline.cs` / `NovelRepository.cs` / `MainViewModel.cs` | ✅ ผ่าน Validate + Retry + Look-Ahead + บริบท Polish พร้อมซิงก์ `Chapters` + `ChapterChunks` ใน Transaction เดียว |
+| **✅ Fixed (v7.16)** | **21** | `GlossaryExtractor` ตัดข้อความไทยไม่สมดุล & Parse `[` แรกพลาด | `GlossaryExtractor.cs` | ✅ `ExtractFirstJsonArray` ข้าม `[หมายเหตุ]` หา JSON Array จริง และตัดฝั่งไทยตามสัดส่วนต้นฉบับ |
 | **🟢 Pro Opt** | **22** | Two-Pass Polish Mode ลด VRAM Swap บน Local LLM | `TranslationPipeline.cs` | ถ้า `PolishModelName != ModelName` บน Local ควรแปลร่างครบทุกส่วนก่อนแล้วค่อยเกลา (โหลดโมเดลแค่ 2 รอบ) |
 | **🟢 Pro Opt** | **23** | Jitter & Shared Cooldown สำหรับ 429 ในโหมด Parallel | `LlmClient.cs` | กันอาการ Thundering Herd เวลากลับมาชน Rate Limit 429 พร้อมกันหลายตอน |
 | **🟢 Pro Opt** | **24** | `TestConnectionAsync` เรียก `/v1/models` ซ้ำ 2 รอบ | `SettingsViewModel.cs` | เรียก `TestConnectionAsync` แล้วตามด้วย `GetModelsAsync` ทันที เปลือง ~500KB–1MB บน OpenRouter |
@@ -153,6 +154,8 @@
 ---
 
 ## 🟡 Section 2: Should Fix (คุณภาพคำแปล การตรวจสอบ และความทนทาน)
+
+> **สถานะใน v7.16:** ✅ แก้ไขครบทั้ง 9 รายการ (#13–#21) และผ่านชุดทดสอบ `AuditShouldFixVerificationTests` (9/9) + Live AI Benchmark (`google/gemma-4-e4b`) + Regression Suite รวม 172/172 แล้ว (ดูรายงานฉบับ Designer ได้ที่ [test-report.md](file:///d:/Work/Other/ReadLator/test-report.md))
 
 ### 13. ไม่มีตัวตรวจจับอาการ AI วนลูปคำซ้ำ (Repetition Loop / Degeneration)
 - **ตำแหน่ง:** [OutputValidator.cs](file:///d:/Work/Other/ReadLator/src/NovelTranslator.Core/Translation/OutputValidator.cs#L122-L218)

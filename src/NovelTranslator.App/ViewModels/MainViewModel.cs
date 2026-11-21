@@ -1184,6 +1184,7 @@ public partial class MainViewModel : ObservableObject
         int effectiveParallel = Math.Clamp(runSettings.MaxParallelChapters > 0 ? runSettings.MaxParallelChapters : 1, 1, 8);
         int translatedCount = 0;
         int skippedCount = 0;
+        int totalWarningChunks = 0;
 
         try
         {
@@ -1237,7 +1238,11 @@ public partial class MainViewModel : ObservableObject
                         parallelBatch,
                         semaphore,
                         failFastCts,
-                        () => Interlocked.Increment(ref translatedCount),
+                        warnings =>
+                        {
+                            Interlocked.Increment(ref translatedCount);
+                            if (warnings > 0) Interlocked.Add(ref totalWarningChunks, warnings);
+                        },
                         () => Interlocked.Increment(ref skippedCount)));
                 }
 
@@ -1283,6 +1288,7 @@ public partial class MainViewModel : ObservableObject
                     if (outcome.AnyChunkTranslated)
                     {
                         translatedCount++;
+                        totalWarningChunks += outcome.WarningCount;
                     }
                     else
                     {
@@ -1293,9 +1299,10 @@ public partial class MainViewModel : ObservableObject
 
             if (isMulti && !HasError)
             {
+                string batchWarnSuffix = totalWarningChunks > 0 ? $" · มีข้อควรตรวจสอบ {totalWarningChunks} ส่วน" : string.Empty;
                 if (_translationCts.IsCancellationRequested)
                 {
-                    ProgressText = $"หยุดการแปลแล้ว (เสร็จ {translatedCount}/{validTargets.Count} ตอน)";
+                    ProgressText = $"หยุดการแปลแล้ว (เสร็จ {translatedCount}/{validTargets.Count} ตอน{batchWarnSuffix})";
                 }
                 else if (translatedCount == 0 && skippedCount > 0)
                 {
@@ -1303,11 +1310,11 @@ public partial class MainViewModel : ObservableObject
                 }
                 else if (skippedCount > 0)
                 {
-                    ProgressText = $"แปลเสร็จสิ้น {translatedCount} ตอน (ข้ามที่แปลแล้ว {skippedCount} ตอน)";
+                    ProgressText = $"แปลเสร็จสิ้น {translatedCount} ตอน (ข้ามที่แปลแล้ว {skippedCount} ตอน){batchWarnSuffix}";
                 }
                 else
                 {
-                    ProgressText = $"แปลเสร็จสิ้นทั้งหมด {translatedCount} ตอน";
+                    ProgressText = $"แปลเสร็จสิ้นทั้งหมด {translatedCount} ตอน{batchWarnSuffix}";
                 }
             }
         }
@@ -1333,7 +1340,7 @@ public partial class MainViewModel : ObservableObject
         ParallelBatchContext parallelBatch,
         SemaphoreSlim semaphore,
         CancellationTokenSource failFastCts,
-        Action onTranslated,
+        Action<int> onTranslated,
         Action onSkipped)
     {
         bool completedOk = false;
@@ -1356,7 +1363,7 @@ public partial class MainViewModel : ObservableObject
             else if (!outcome.WasCanceled)
             {
                 completedOk = true;
-                if (outcome.AnyChunkTranslated) onTranslated();
+                if (outcome.AnyChunkTranslated) onTranslated(outcome.WarningCount);
                 else onSkipped();
             }
         }
@@ -1425,7 +1432,7 @@ public partial class MainViewModel : ObservableObject
         _backgroundGlossaryCts = null;
     }
 
-    private void StartBackgroundGlossaryScan(Story story, Chapter chapter, AppSettings runSettings)
+    private void StartBackgroundGlossaryScan(Story story, Chapter chapter, AppSettings runSettings, int warningCount = 0)
     {
         CancelBackgroundGlossaryScan();
         var bgCts = new CancellationTokenSource();
@@ -1443,17 +1450,18 @@ public partial class MainViewModel : ObservableObject
             Status = chapter.Status
         };
 
-        LastBackgroundGlossaryTask = RunBackgroundGlossaryScanAsync(story, snapshot, runSettings, bgCts);
+        LastBackgroundGlossaryTask = RunBackgroundGlossaryScanAsync(story, snapshot, runSettings, warningCount, bgCts);
     }
 
-    private async Task RunBackgroundGlossaryScanAsync(Story story, Chapter snapshot, AppSettings runSettings, CancellationTokenSource bgCts)
+    private async Task RunBackgroundGlossaryScanAsync(Story story, Chapter snapshot, AppSettings runSettings, int warningCount, CancellationTokenSource bgCts)
     {
         try
         {
             var addedTerms = await AutoExtractAndSaveGlossaryAsync(story, snapshot, bgCts.Token, settingsOverride: runSettings);
             if (!bgCts.IsCancellationRequested && !IsTranslating && addedTerms.Count > 0)
             {
-                ProgressText = $"แปลเสร็จสิ้น · เพิ่มชื่อเฉพาะเข้า Glossary {addedTerms.Count} คำ";
+                string warnSuffix = warningCount > 0 ? $" · มีข้อควรตรวจสอบ {warningCount} ส่วน" : string.Empty;
+                ProgressText = $"แปลเสร็จสิ้น{warnSuffix} · เพิ่มชื่อเฉพาะเข้า Glossary {addedTerms.Count} คำ";
             }
         }
         catch
@@ -1470,7 +1478,7 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    private async Task<(bool AnyChunkTranslated, bool WasCanceled, bool HadError)> TranslateChapterCoreAsync(
+    private async Task<(bool AnyChunkTranslated, bool WasCanceled, bool HadError, int WarningCount)> TranslateChapterCoreAsync(
         Story story,
         Chapter chapter,
         bool forceRetranslate,
@@ -1606,6 +1614,11 @@ public partial class MainViewModel : ObservableObject
                 TranslationProgressPercentage = Math.Max(TranslationProgressPercentage, snap.OverallPercent);
             }
 
+            int warningCount = anyChunkTranslated
+                ? (await _repository.GetChunksByChapterAsync(chapter.Id)).Count(c => c.HasWarning)
+                : 0;
+            string warnSuffix = warningCount > 0 ? $" · มีข้อควรตรวจสอบ {warningCount} ส่วน" : string.Empty;
+
             if (anyChunkTranslated &&
                 effectiveSettings.EnableAutoGlossaryScan &&
                 chapter.Status == ChapterStatus.Translated &&
@@ -1613,14 +1626,14 @@ public partial class MainViewModel : ObservableObject
             {
                 if (runAutoGlossaryInBackground)
                 {
-                    ProgressText = $"{batchPrefix}แปลเสร็จสิ้น";
-                    StartBackgroundGlossaryScan(story, chapter, effectiveSettings);
+                    ProgressText = $"{batchPrefix}แปลเสร็จสิ้น{warnSuffix}";
+                    StartBackgroundGlossaryScan(story, chapter, effectiveSettings, warningCount);
                 }
                 else
                 {
                     if (parallelBatch == null)
                     {
-                        ProgressText = $"{batchPrefix}แปลเสร็จสิ้น · กำลังสแกนชื่อเฉพาะเข้า Glossary อัตโนมัติ...";
+                        ProgressText = $"{batchPrefix}แปลเสร็จสิ้น{warnSuffix} · กำลังสแกนชื่อเฉพาะเข้า Glossary อัตโนมัติ...";
                     }
                     try
                     {
@@ -1628,32 +1641,32 @@ public partial class MainViewModel : ObservableObject
                         if (parallelBatch == null)
                         {
                             ProgressText = addedTerms.Count > 0
-                                ? $"{batchPrefix}แปลเสร็จสิ้น · เพิ่มชื่อเฉพาะเข้า Glossary {addedTerms.Count} คำ"
-                                : $"{batchPrefix}แปลเสร็จสิ้น";
+                                ? $"{batchPrefix}แปลเสร็จสิ้น{warnSuffix} · เพิ่มชื่อเฉพาะเข้า Glossary {addedTerms.Count} คำ"
+                                : $"{batchPrefix}แปลเสร็จสิ้น{warnSuffix}";
                         }
                     }
                     catch (OperationCanceledException)
                     {
                         if (parallelBatch == null)
                         {
-                            ProgressText = $"{batchPrefix}แปลเสร็จสิ้น (ข้ามการสแกนศัพท์)";
+                            ProgressText = $"{batchPrefix}แปลเสร็จสิ้น{warnSuffix} (ข้ามการสแกนศัพท์)";
                         }
                     }
                     catch
                     {
                         if (parallelBatch == null)
                         {
-                            ProgressText = $"{batchPrefix}แปลเสร็จสิ้น";
+                            ProgressText = $"{batchPrefix}แปลเสร็จสิ้น{warnSuffix}";
                         }
                     }
                 }
             }
             else if (parallelBatch == null)
             {
-                ProgressText = $"{batchPrefix}แปลเสร็จสิ้น";
+                ProgressText = $"{batchPrefix}แปลเสร็จสิ้น{warnSuffix}";
             }
 
-            return (anyChunkTranslated, false, false);
+            return (anyChunkTranslated, false, false, warningCount);
         }
         catch (OperationCanceledException)
         {
@@ -1664,7 +1677,7 @@ public partial class MainViewModel : ObservableObject
                 ProgressText = $"{batchPrefix}หยุดการแปลแล้ว";
             }
             await PersistInterruptedChapterStatusAsync(chapter);
-            return (false, true, false);
+            return (false, true, false, 0);
         }
         catch (Exception ex)
         {
@@ -1675,7 +1688,7 @@ public partial class MainViewModel : ObservableObject
             string firstLine = ex.Message.Split('\n')[0];
             ProgressText = $"{batchPrefix}ข้อผิดพลาด · {firstLine}";
             await PersistInterruptedChapterStatusAsync(chapter);
-            return (false, false, true);
+            return (false, false, true, 0);
         }
     }
 
@@ -1766,8 +1779,12 @@ public partial class MainViewModel : ObservableObject
         var prevPair = pair.Index > 1 && pair.Index - 2 < Editor.ParagraphPairs.Count
             ? Editor.ParagraphPairs[pair.Index - 2]
             : null;
+        var nextPair = pair.Index >= 1 && pair.Index < Editor.ParagraphPairs.Count
+            ? Editor.ParagraphPairs[pair.Index]
+            : null;
         string? surroundingContext = prevPair?.SourceText;
         string? surroundingTranslationContext = prevPair?.TranslatedText;
+        string? nextSourceContext = nextPair?.SourceText;
 
         try
         {
@@ -1778,15 +1795,19 @@ public partial class MainViewModel : ObservableObject
                     pair.SourceText,
                     surroundingContext,
                     ct,
-                    surroundingTranslationContext);
+                    surroundingTranslationContext,
+                    nextSourceContext);
             }, ct);
 
             if (!string.IsNullOrWhiteSpace(newTranslation) &&
                 ReferenceEquals(SelectedChapter, chapter) &&
                 Editor.ParagraphPairs.Contains(pair))
             {
+                string oldParagraph = pair.TranslatedText;
                 pair.TranslatedText = newTranslation.Trim();
                 TranslatedText = Editor.CombineTranslatedParagraphs();
+                chapter.TranslatedText = TranslatedText;
+                await _repository.SyncParagraphTranslationAsync(chapter, oldParagraph, pair.TranslatedText);
                 ProgressText = $"แปลใหม่ย่อหน้าที่ {pair.Index} สำเร็จแล้ว";
                 MarkUnsavedChanges();
             }

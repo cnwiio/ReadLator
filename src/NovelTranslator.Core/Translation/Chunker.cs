@@ -7,31 +7,59 @@ namespace NovelTranslator.Core.Translation;
 
 public class Chunker
 {
+    private static readonly HashSet<string> CommonAbbreviations = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Mr", "Mrs", "Ms", "Miss", "Dr", "Prof", "Sr", "Jr", "St", "Mt",
+        "Rev", "Hon", "Gen", "Col", "Maj", "Capt", "Lt", "Sgt", "vs", "etc",
+        "e.g", "i.e", "Inc", "Ltd", "Co", "No"
+    };
+
+    public static bool IsCjkChar(char c) =>
+        (c >= '\u3040' && c <= '\u30FF') || // Hiragana & Katakana
+        (c >= '\u3400' && c <= '\u4DBF') || // CJK Unified Extension A
+        (c >= '\u4E00' && c <= '\u9FFF') || // CJK Unified Ideographs
+        (c >= '\uAC00' && c <= '\uD7AF');   // Hangul Syllables
+
+    private static bool IsCjkOrClosingQuotePunct(char c) =>
+        IsCjkChar(c) || c == '。' || c == '！' || c == '？' || c == '，' || c == '、' || c == '”' || c == '」' || c == '』';
+
     public static int EstimateWordCount(string text)
     {
         if (string.IsNullOrWhiteSpace(text)) return 0;
 
-        int count = 0;
-        bool inWord = false;
+        int nonCjkWords = 0;
+        int cjkChars = 0;
+        bool inToken = false;
+        bool tokenHasNonCjk = false;
+
         for (int i = 0; i < text.Length; i++)
         {
             char c = text[i];
-            if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+            if (char.IsWhiteSpace(c))
             {
-                inWord = false;
+                if (inToken && tokenHasNonCjk) nonCjkWords++;
+                inToken = false;
+                tokenHasNonCjk = false;
             }
-            else if (!inWord)
+            else if (IsCjkChar(c))
             {
-                inWord = true;
-                count++;
+                cjkChars++;
+                inToken = true;
+            }
+            else
+            {
+                inToken = true;
+                tokenHasNonCjk = true;
             }
         }
-        return count;
+
+        if (inToken && tokenHasNonCjk) nonCjkWords++;
+        return nonCjkWords + (cjkChars == 0 ? 0 : (cjkChars + 1) / 2);
     }
 
     /// <summary>
     /// แบ่งข้อความเป็นชิ้นๆ (Chunks) ตามย่อหน้าโดยไม่ตัดกลางประโยคหรือบทสนทนา
-    /// หากมีย่อหน้าเดียวยาวเกิน maxWords จะตัดย่อยตามจบประโยค
+    /// หากมีย่อหน้าเดียวยาวเกิน maxWords จะแบ่งตามบรรทัดหรือจุดจบประโยค
     /// </summary>
     public static List<string> SplitIntoChunks(string text, int maxWords = 600)
     {
@@ -39,7 +67,6 @@ public class Chunker
         if (string.IsNullOrWhiteSpace(text)) return result;
         if (maxWords <= 0) maxWords = 600;
 
-        // แยกข้อความเป็นย่อหน้า (รองรับทั้ง \r\n\r\n และ \n\n รวมถึงบรรทัดเดี่ยว)
         string normalized = text.Replace("\r\n", "\n").Replace("\r", "\n");
         string[] rawParagraphs = normalized.Split(new[] { "\n\n" }, StringSplitOptions.None);
 
@@ -53,10 +80,8 @@ public class Chunker
 
             int pWords = EstimateWordCount(trimmedP);
 
-            // ถ้าย่อหน้าเดียวยาวเกิน maxWords ให้แบ่งย่อยย่อหน้านั้นตามประโยค
             if (pWords > maxWords)
             {
-                // ถ้ามีข้อความใน chunk ปัจจุบันค้างอยู่ ให้ปิด chunk ก่อน
                 if (currentChunkParagraphs.Count > 0)
                 {
                     result.Add(string.Join("\n\n", currentChunkParagraphs));
@@ -64,15 +89,18 @@ public class Chunker
                     currentWordCount = 0;
                 }
 
-                var sentencePieces = SplitLongParagraphBySentences(trimmedP, maxWords);
-                foreach (var piece in sentencePieces)
+                // รักษานิยายที่ขึ้นบรรทัดใหม่ด้วย \n เดี่ยวก่อนจะลงไปตัดระดับประโยค
+                if (trimmedP.Contains('\n'))
                 {
-                    result.Add(piece);
+                    SplitSingleNewlineBlock(trimmedP, maxWords, result);
+                }
+                else
+                {
+                    result.AddRange(SplitLongParagraphBySentences(trimmedP, maxWords));
                 }
                 continue;
             }
 
-            // ถ้าเพิ่มย่อหน้านี้แล้วเกินขีดจำกัด และใน chunk มีเนื้อหาอยู่แล้ว ให้ตัดเป็น chunk ใหม่
             if (currentWordCount + pWords > maxWords && currentChunkParagraphs.Count > 0)
             {
                 result.Add(string.Join("\n\n", currentChunkParagraphs));
@@ -92,13 +120,59 @@ public class Chunker
         return result;
     }
 
+    private static void SplitSingleNewlineBlock(string block, int maxWords, List<string> result)
+    {
+        string[] lines = block.Split('\n');
+        var currentLines = new List<string>();
+        int currentWords = 0;
+
+        foreach (string rawLine in lines)
+        {
+            string line = rawLine.Trim();
+            if (string.IsNullOrEmpty(line)) continue;
+
+            int lineWords = EstimateWordCount(line);
+            if (lineWords > maxWords)
+            {
+                if (currentLines.Count > 0)
+                {
+                    result.Add(string.Join("\n", currentLines));
+                    currentLines.Clear();
+                    currentWords = 0;
+                }
+                result.AddRange(SplitLongParagraphBySentences(line, maxWords));
+                continue;
+            }
+
+            if (currentWords + lineWords > maxWords && currentLines.Count > 0)
+            {
+                result.Add(string.Join("\n", currentLines));
+                currentLines.Clear();
+                currentWords = 0;
+            }
+
+            currentLines.Add(line);
+            currentWords += lineWords;
+        }
+
+        if (currentLines.Count > 0)
+        {
+            result.Add(string.Join("\n", currentLines));
+        }
+    }
+
     /// <summary>
-    /// แบ่งย่อหน้าที่ยาวมากออกเป็นชิ้นย่อยโดยแบ่งตามจุดสิ้นสุดประโยค (. ! ?) และไม่ตัดกลางบทสนทนา ("...")
+    /// แบ่งย่อหน้าที่ยาวมากออกเป็นชิ้นย่อยโดยแบ่งตามจุดสิ้นสุดประโยค (. ! ? และ 。！？)
+    /// และไม่ตัดกลางบทสนทนา (พร้อม fallback หากต้นฉบับเปิด quote ทิ้งไว้)
     /// </summary>
     private static List<string> SplitLongParagraphBySentences(string paragraph, int maxWords)
     {
         var pieces = new List<string>();
-        var sentences = ExtractSentencesSafe(paragraph);
+        var sentences = ExtractSentencesSafe(paragraph, respectQuotes: true);
+        if (sentences.Count <= 1 && EstimateWordCount(paragraph) > maxWords)
+        {
+            sentences = ExtractSentencesSafe(paragraph, respectQuotes: false);
+        }
 
         var currentPiece = new StringBuilder();
         int currentWords = 0;
@@ -113,7 +187,15 @@ public class Chunker
                 currentWords = 0;
             }
 
-            if (currentPiece.Length > 0) currentPiece.Append(" ");
+            if (currentPiece.Length > 0)
+            {
+                char prevLast = currentPiece[currentPiece.Length - 1];
+                char nextFirst = s[0];
+                if (!IsCjkOrClosingQuotePunct(prevLast) && !IsCjkOrClosingQuotePunct(nextFirst))
+                {
+                    currentPiece.Append(' ');
+                }
+            }
             currentPiece.Append(s);
             currentWords += sWords;
         }
@@ -127,9 +209,9 @@ public class Chunker
     }
 
     /// <summary>
-    /// แยกประโยคโดยระวังไม่ตัดกลางเครื่องหมายคำพูด ("..." หรือ “...”)
+    /// แยกประโยคโดยระวังไม่ตัดกลางเครื่องหมายคำพูด คำย่อ (Mr./Dr.) หรือจุดไข่ปลา (...)
     /// </summary>
-    private static List<string> ExtractSentencesSafe(string text)
+    private static List<string> ExtractSentencesSafe(string text, bool respectQuotes)
     {
         var sentences = new List<string>();
         var sb = new StringBuilder();
@@ -141,19 +223,53 @@ public class Chunker
             char c = text[i];
             sb.Append(c);
 
-            if (c == '"')
+            if (respectQuotes)
             {
-                inDoubleQuotes = !inDoubleQuotes;
-            }
-            else if (c == '“' || c == '”')
-            {
-                inCurlyQuotes = (c == '“');
+                if (c == '"') inDoubleQuotes = !inDoubleQuotes;
+                else if (c == '“') inCurlyQuotes = true;
+                else if (c == '”') inCurlyQuotes = false;
             }
 
-            // จุดจบประโยคคือ . ! ? ที่ไม่ได้อยู่ในเครื่องหมายคำพูด และตัวถัดไปคือช่องว่างหรือจบท้ายข้อความ
-            if (!inDoubleQuotes && !inCurlyQuotes && (c == '.' || c == '!' || c == '?'))
+            bool inQuotes = respectQuotes && (inDoubleQuotes || inCurlyQuotes);
+            if (inQuotes) continue;
+
+            if (c == '。' || c == '！' || c == '？')
             {
-                // ตรวจดูตัวถัดไปว่าเป็นช่องว่างหรือจบท้ายข้อความหรือไม่
+                if (i + 1 < text.Length && (text[i + 1] == '”' || text[i + 1] == '」' || text[i + 1] == '"'))
+                {
+                    continue;
+                }
+                sentences.Add(sb.ToString().Trim());
+                sb.Clear();
+                continue;
+            }
+
+            if ((c == '”' || c == '」' || c == '"') && sb.Length >= 2)
+            {
+                char prev = sb[sb.Length - 2];
+                if (prev == '。' || prev == '！' || prev == '？' || prev == '.' || prev == '!' || prev == '?')
+                {
+                    if (prev == '。' || prev == '！' || prev == '？' ||
+                        i + 1 == text.Length || char.IsWhiteSpace(text[i + 1]))
+                    {
+                        sentences.Add(sb.ToString().Trim());
+                        sb.Clear();
+                    }
+                }
+                continue;
+            }
+
+            if (c == '.' || c == '!' || c == '?')
+            {
+                if (c == '.')
+                {
+                    bool isEllipsis = (i > 0 && text[i - 1] == '.') || (i + 1 < text.Length && text[i + 1] == '.');
+                    if (isEllipsis || IsAbbreviationBeforePeriod(text, i))
+                    {
+                        continue;
+                    }
+                }
+
                 if (i + 1 == text.Length || char.IsWhiteSpace(text[i + 1]))
                 {
                     sentences.Add(sb.ToString().Trim());
@@ -172,5 +288,33 @@ public class Chunker
         }
 
         return sentences;
+    }
+
+    private static bool IsAbbreviationBeforePeriod(string text, int periodIndex)
+    {
+        int start = periodIndex - 1;
+        while (start >= 0 && (char.IsLetter(text[start]) || text[start] == '.'))
+        {
+            start--;
+        }
+        int wordStart = start + 1;
+        int len = periodIndex - wordStart;
+        if (len <= 0) return false;
+
+        string token = text.Substring(wordStart, len);
+        if (CommonAbbreviations.Contains(token)) return true;
+
+        // Initialism like "U.S.A." contains internal period and ends with single letter
+        if (token.Contains('.') && token.Length <= 8) return true;
+
+        // Single capital initial followed by another initial or lowercase name like "J. K. Rowling"
+        if (len == 1 && char.IsUpper(token[0]) && periodIndex + 2 < text.Length &&
+            text[periodIndex + 1] == ' ' && char.IsUpper(text[periodIndex + 2]) &&
+            periodIndex + 3 < text.Length && text[periodIndex + 3] == '.')
+        {
+            return true;
+        }
+
+        return false;
     }
 }

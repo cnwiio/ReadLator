@@ -12,6 +12,8 @@ public class ValidationResult
     public string CleanedText { get; set; } = string.Empty;
     public string? RetryHint { get; set; }
     public bool HasParagraphMismatchWarning { get; set; }
+    public string? WarningMessage { get; set; }
+    public bool HasWarning => HasParagraphMismatchWarning || !string.IsNullOrWhiteSpace(WarningMessage);
 }
 
 public class OutputValidator
@@ -36,10 +38,42 @@ public class OutputValidator
         "Here is the polished"
     };
 
-    private static readonly Regex ThinkTagRegex = new(@"<think>[\s\S]*?</think>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly string[] TrailingNotePrefixes = new[]
+    {
+        "หมายเหตุ:",
+        "หมายเหตุ :",
+        "คำอธิบายเพิ่มเติม:",
+        "หมายเหตุผู้แปล:",
+        "Note:",
+        "Notes:",
+        "Translator's Note:",
+        "TL Note:",
+        "T/N:"
+    };
+
+    private static readonly Regex ThinkTagRegex = new(
+        @"<(think|thought|reasoning)>[\s\S]*?</\1>|<\|thought\|>[\s\S]*?<\|/thought\|>",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly string[] UnmatchedCloseTags = new[]
+    {
+        "</think>", "</thought>", "</reasoning>", "<|/thought|>"
+    };
+
+    private static readonly string[] UnmatchedOpenTags = new[]
+    {
+        "<think>", "<thought>", "<reasoning>", "<|thought|>"
+    };
+
+    private static readonly Regex RepetitionLoopRegex = new(
+        @"(.{15,80}?)(?:\s*\1){3,}",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
+
+    private static readonly Regex CollapseWhitespaceRegex = new(@"\s+", RegexOptions.Compiled);
 
     /// <summary>
-    /// ตัดคำเกริ่น แท็กคิดวิเคราะห์ (<think>) และ Markdown โค้ดบล็อกที่ AI แอบใส่มา
+    /// ตัดคำเกริ่น แท็กคิดวิเคราะห์ (<think>/<thought>/<reasoning>) หมายเหตุต่อท้าย และ Markdown โค้ดบล็อกที่ AI แอบใส่มา
     /// </summary>
     public static string CleanPreamble(string rawText, bool stripThinkTags = true, string? customStripPrefixes = null)
     {
@@ -50,15 +84,21 @@ public class OutputValidator
         if (stripThinkTags)
         {
             text = ThinkTagRegex.Replace(text, string.Empty).Trim();
-            int closeThinkIdx = text.LastIndexOf("</think>", StringComparison.OrdinalIgnoreCase);
-            if (closeThinkIdx >= 0)
+            foreach (string closeTag in UnmatchedCloseTags)
             {
-                text = text.Substring(closeThinkIdx + "</think>".Length).Trim();
+                int closeIdx = text.LastIndexOf(closeTag, StringComparison.OrdinalIgnoreCase);
+                if (closeIdx >= 0)
+                {
+                    text = text.Substring(closeIdx + closeTag.Length).Trim();
+                }
             }
-            int openThinkIdx = text.IndexOf("<think>", StringComparison.OrdinalIgnoreCase);
-            if (openThinkIdx >= 0)
+            foreach (string openTag in UnmatchedOpenTags)
             {
-                text = text.Substring(0, openThinkIdx).Trim();
+                int openIdx = text.IndexOf(openTag, StringComparison.OrdinalIgnoreCase);
+                if (openIdx >= 0)
+                {
+                    text = text.Substring(0, openIdx).Trim();
+                }
             }
         }
 
@@ -73,21 +113,25 @@ public class OutputValidator
         {
             string before = text;
 
-            // 1. ตัดครอบโค้ดบล็อก เช่น ```markdown ... ``` หรือ ``` ... ```
-            if (text.StartsWith("```"))
+            // 1. ตัดครอบโค้ดบล็อกทั้งแบบหลายบรรทัดและแบบบรรทัดเดียว (```text```)
+            if (text.StartsWith("```", StringComparison.Ordinal))
             {
                 int firstNewline = text.IndexOf('\n');
                 if (firstNewline >= 0)
                 {
                     text = text.Substring(firstNewline + 1).Trim();
                 }
-                if (text.EndsWith("```"))
+                else
+                {
+                    text = text.Substring(3).Trim();
+                }
+                if (text.EndsWith("```", StringComparison.Ordinal))
                 {
                     text = text.Substring(0, text.Length - 3).Trim();
                 }
             }
 
-            // 2. ตัดบรรทัดคำเกริ่น
+            // 2. ตัดบรรทัดคำเกริ่นต้นข้อความและหมายเหตุต่อท้าย
             var lines = text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None).ToList();
             while (lines.Count > 0)
             {
@@ -97,11 +141,34 @@ public class OutputValidator
                 if (isPreamble)
                 {
                     lines.RemoveAt(0);
-                    // ตัดบรรทัดว่างถัดไป
                     while (lines.Count > 0 && string.IsNullOrWhiteSpace(lines[0]))
                     {
                         lines.RemoveAt(0);
                     }
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            bool strippedTrailingNote = false;
+            while (lines.Count > 1)
+            {
+                int lastIdx = lines.Count - 1;
+                string lastLine = lines[lastIdx].Trim();
+                if (string.IsNullOrEmpty(lastLine))
+                {
+                    lines.RemoveAt(lastIdx);
+                    continue;
+                }
+
+                bool isNote = TrailingNotePrefixes.Any(p => lastLine.StartsWith(p, StringComparison.OrdinalIgnoreCase));
+                bool isDividerBeforeRemovedNote = strippedTrailingNote && (lastLine == "---" || lastLine == "***");
+                if ((isNote || isDividerBeforeRemovedNote) && lines.Take(lastIdx).Any(l => !string.IsNullOrWhiteSpace(l)))
+                {
+                    lines.RemoveAt(lastIdx);
+                    strippedTrailingNote = true;
                 }
                 else
                 {
@@ -125,9 +192,15 @@ public class OutputValidator
         IReadOnlyList<GlossaryEntry>? activeGlossary = null,
         bool stripThinkTags = true,
         int maxEnglishRatioPercent = 25,
-        string? customStripPrefixes = null)
+        string? customStripPrefixes = null,
+        string? targetLang = null,
+        string? previousTranslationContext = null)
     {
         string cleaned = CleanPreamble(rawTranslation, stripThinkTags, customStripPrefixes);
+        if (!string.IsNullOrWhiteSpace(previousTranslationContext))
+        {
+            cleaned = StripLeadingContextEcho(cleaned, previousTranslationContext);
+        }
 
         // 1. ตรวจว่าว่างเปล่าหรือไม่
         if (string.IsNullOrWhiteSpace(cleaned))
@@ -136,17 +209,29 @@ public class OutputValidator
             {
                 IsValid = false,
                 CleanedText = string.Empty,
-                RetryHint = "ผลการแปลว่างเปล่า กรุณาแปลเนื้อหาทั้งหมดและตอบเฉพาะคำแปลเท่านั้น"
+                RetryHint = string.IsNullOrWhiteSpace(previousTranslationContext)
+                    ? "ผลการแปลว่างเปล่า กรุณาแปลเนื้อหาทั้งหมดและตอบเฉพาะคำแปลเท่านั้น"
+                    : "พบการแปลซ้ำบริบทก่อนหน้าหรือผลลัพธ์ว่างเปล่า กรุณาแปลเฉพาะเนื้อหาในหัวข้อ 'ข้อความที่ต้องแปล' เท่านั้น"
             };
         }
 
-        // 2. ตรวจสอบความยาวเทียบกับต้นฉบับ
+        // 2. ตรวจจับ AI วนลูปพิมพ์ประโยคซ้ำติดกันผิดปกติ
+        if (HasRepetitionLoop(cleaned))
+        {
+            return new ValidationResult
+            {
+                IsValid = false,
+                CleanedText = cleaned,
+                RetryHint = "พบประโยคซ้ำวนลูปผิดปกติ กรุณาแปลต่อเนื่องตามต้นฉบับโดยไม่พิมพ์ซ้ำ"
+            };
+        }
+
+        // 3. ตรวจสอบความยาวเทียบกับต้นฉบับ
         int sourceLen = sourceChunk.Trim().Length;
         int translatedLen = cleaned.Length;
 
         if (sourceLen > 50)
         {
-            // ถ้าคำแปลสั้นกว่า 20% หรือยาวกว่า 400% ของต้นฉบับ
             if (translatedLen < sourceLen * 0.2)
             {
                 return new ValidationResult
@@ -167,28 +252,27 @@ public class OutputValidator
             }
         }
 
-        // 3. ตรวจสอบภาษาอังกฤษที่หลงเหลือ (English ratio)
-        // ยกเว้นคำศัพท์ที่อยู่ใน Glossary และตั้งค่า TargetTerm ให้คงรูปเดิมไว้
+        // 4. ตรวจสอบภาษาต้นฉบับที่หลงเหลือ (Latin ratio และ CJK leftover) โดยยกเว้น Glossary ที่เป็นภาษาละติน/CJK แบบ case-insensitive (ห้ามหักคำไทยออกจากตัวหาร)
         string textForRatio = cleaned;
         if (activeGlossary != null)
         {
             foreach (var g in activeGlossary)
             {
-                if (!string.IsNullOrWhiteSpace(g.TargetTerm) && g.TargetTerm.Any(char.IsAsciiLetter))
+                if (!string.IsNullOrWhiteSpace(g.TargetTerm) &&
+                    g.TargetTerm.Any(c => char.IsAsciiLetter(c) || Chunker.IsCjkChar(c)))
                 {
-                    textForRatio = textForRatio.Replace(g.TargetTerm, "");
+                    textForRatio = textForRatio.Replace(g.TargetTerm, string.Empty, StringComparison.OrdinalIgnoreCase);
                 }
             }
         }
 
-        int latinCount = textForRatio.Count(c => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'));
         int nonWhitespaceCount = textForRatio.Count(c => !char.IsWhiteSpace(c));
 
-        if (nonWhitespaceCount > 40)
+        if (!IsLatinTargetLanguage(targetLang) && nonWhitespaceCount > 40)
         {
+            int latinCount = textForRatio.Count(c => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'));
             double latinRatio = (double)latinCount / nonWhitespaceCount;
             int effectiveMaxEnglish = Math.Clamp(maxEnglishRatioPercent, 5, 100);
-            // ถ้ายังมีตัวอักษรละตินค้างเกินเกณฑ์ที่กำหนด (100% = ปิดการตรวจ) แสดงว่าลืมแปลเป็นภาษาไทย
             if (effectiveMaxEnglish < 100 && latinRatio > (effectiveMaxEnglish / 100.0))
             {
                 return new ValidationResult
@@ -200,21 +284,159 @@ public class OutputValidator
             }
         }
 
-        // 4. ตรวจสอบจำนวนย่อหน้าเทียบกับต้นฉบับ
+        if (!IsCjkTargetLanguage(targetLang) && nonWhitespaceCount > 20)
+        {
+            int cjkCount = textForRatio.Count(Chunker.IsCjkChar);
+            double cjkRatio = (double)cjkCount / nonWhitespaceCount;
+            if (cjkCount >= 6 && cjkRatio > 0.15)
+            {
+                string destLabel = string.IsNullOrWhiteSpace(targetLang) ? "ภาษาเป้าหมาย" : targetLang;
+                return new ValidationResult
+                {
+                    IsValid = false,
+                    CleanedText = cleaned,
+                    RetryHint = $"มีอักษรจีน/ญี่ปุ่นค้างอยู่มากเกินไป ({cjkRatio * 100:F0}%) กรุณาแปลข้อความทั้งหมดเป็น{destLabel}"
+                };
+            }
+        }
+
+        // 5. ตรวจสอบจำนวนย่อหน้าเทียบกับต้นฉบับ และคำศัพท์ Glossary ที่ตกหล่น (แจ้ง Warning โดยไม่เสียโควตา Retry)
         int sourceParagraphs = CountParagraphs(sourceChunk);
         int translatedParagraphs = CountParagraphs(cleaned);
 
         bool paragraphMismatch = sourceParagraphs > 1 && Math.Abs(sourceParagraphs - translatedParagraphs) >= 2;
+        var warnings = new List<string>();
+        string? paragraphHint = paragraphMismatch
+            ? $"จำนวนย่อหน้า ({translatedParagraphs} ย่อหน้า) ไม่ตรงกับต้นฉบับ ({sourceParagraphs} ย่อหน้า)"
+            : null;
+        if (paragraphHint != null)
+        {
+            warnings.Add(paragraphHint);
+        }
 
+        if (activeGlossary != null && activeGlossary.Count > 0)
+        {
+            var missingTerms = new List<string>();
+            foreach (var g in activeGlossary)
+            {
+                if (!string.IsNullOrWhiteSpace(g.SourceTerm) &&
+                    !string.IsNullOrWhiteSpace(g.TargetTerm) &&
+                    sourceChunk.Contains(g.SourceTerm, StringComparison.OrdinalIgnoreCase) &&
+                    !cleaned.Contains(g.TargetTerm, StringComparison.OrdinalIgnoreCase))
+                {
+                    missingTerms.Add($"{g.SourceTerm} -> {g.TargetTerm}");
+                }
+            }
+            if (missingTerms.Count > 0)
+            {
+                warnings.Add($"ไม่พบคำศัพท์ Glossary: {string.Join(", ", missingTerms.Take(5))}");
+            }
+        }
+
+        string? combinedWarning = warnings.Count > 0 ? string.Join(" | ", warnings) : null;
         return new ValidationResult
         {
             IsValid = true,
             CleanedText = cleaned,
             HasParagraphMismatchWarning = paragraphMismatch,
-            RetryHint = paragraphMismatch
-                ? $"จำนวนย่อหน้า ({translatedParagraphs} ย่อหน้า) ไม่ตรงกับต้นฉบับ ({sourceParagraphs} ย่อหน้า)"
-                : null
+            WarningMessage = combinedWarning,
+            RetryHint = paragraphHint
         };
+    }
+
+    private static string StripLeadingContextEcho(string cleaned, string previousTranslationContext)
+    {
+        var prevSet = new HashSet<string>(
+            previousTranslationContext.Replace("\r\n", "\n")
+                .Split(new[] { "\n\n" }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(NormalizeParagraphForEcho)
+                .Where(p => p.Length >= 10),
+            StringComparer.Ordinal);
+        if (prevSet.Count == 0) return cleaned;
+
+        var paras = cleaned.Replace("\r\n", "\n")
+            .Split(new[] { "\n\n" }, StringSplitOptions.None)
+            .ToList();
+
+        while (paras.Count > 0)
+        {
+            string normalized = NormalizeParagraphForEcho(paras[0]);
+            if (normalized.Length >= 10 && prevSet.Contains(normalized))
+            {
+                paras.RemoveAt(0);
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return string.Join("\n\n", paras).Trim();
+    }
+
+    private static string NormalizeParagraphForEcho(string text)
+        => CollapseWhitespaceRegex.Replace(text.Trim(), " ");
+
+    private static bool HasRepetitionLoop(string text)
+    {
+        var lines = text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+        string? prevLine = null;
+        int consecutive = 0;
+        foreach (string rawLine in lines)
+        {
+            string trimmed = rawLine.Trim();
+            if (trimmed.Length < 15)
+            {
+                prevLine = null;
+                consecutive = 0;
+                continue;
+            }
+            if (string.Equals(trimmed, prevLine, StringComparison.OrdinalIgnoreCase))
+            {
+                if (++consecutive >= 4) return true;
+            }
+            else
+            {
+                prevLine = trimmed;
+                consecutive = 1;
+            }
+        }
+
+        try
+        {
+            return RepetitionLoopRegex.IsMatch(text);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsLatinTargetLanguage(string? targetLang)
+    {
+        if (string.IsNullOrWhiteSpace(targetLang)) return false;
+        return targetLang.Contains("English", StringComparison.OrdinalIgnoreCase)
+            || targetLang.Contains("French", StringComparison.OrdinalIgnoreCase)
+            || targetLang.Contains("Spanish", StringComparison.OrdinalIgnoreCase)
+            || targetLang.Contains("German", StringComparison.OrdinalIgnoreCase)
+            || targetLang.Contains("Italian", StringComparison.OrdinalIgnoreCase)
+            || targetLang.Contains("Portuguese", StringComparison.OrdinalIgnoreCase)
+            || targetLang.Contains("Indonesian", StringComparison.OrdinalIgnoreCase)
+            || targetLang.Contains("Vietnamese", StringComparison.OrdinalIgnoreCase)
+            || targetLang.Contains("Latin", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsCjkTargetLanguage(string? targetLang)
+    {
+        if (string.IsNullOrWhiteSpace(targetLang)) return false;
+        return targetLang.Contains("Chinese", StringComparison.OrdinalIgnoreCase)
+            || targetLang.Contains("Japanese", StringComparison.OrdinalIgnoreCase)
+            || targetLang.Contains("Korean", StringComparison.OrdinalIgnoreCase)
+            || targetLang.Contains("Mandarin", StringComparison.OrdinalIgnoreCase)
+            || targetLang.Contains("Cantonese", StringComparison.OrdinalIgnoreCase)
+            || targetLang.Contains("中文", StringComparison.Ordinal)
+            || targetLang.Contains("日本語", StringComparison.Ordinal)
+            || targetLang.Contains("한국어", StringComparison.Ordinal);
     }
 
     private static int CountParagraphs(string text)

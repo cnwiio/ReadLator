@@ -443,6 +443,51 @@ public class NovelRepository
         transaction.Commit();
     }
 
+    public async Task SyncParagraphTranslationAsync(Chapter chapter, string oldParagraph, string newParagraph)
+    {
+        using var conn = _database.CreateConnection();
+        using var transaction = conn.BeginTransaction();
+
+        chapter.UpdatedAt = DateTime.UtcNow;
+        const string updateChapterSql = @"
+            UPDATE Chapters
+            SET Title = @Title, Ordinal = @Ordinal, OriginalText = @OriginalText,
+                TranslatedText = @TranslatedText, Status = @Status, UpdatedAt = @UpdatedAt
+            WHERE Id = @Id";
+        await conn.ExecuteAsync(updateChapterSql, chapter, transaction);
+
+        var chunks = (await conn.QueryAsync<ChapterChunk>(
+            "SELECT * FROM ChapterChunks WHERE ChapterId = @ChapterId ORDER BY ChunkIndex ASC",
+            new { ChapterId = chapter.Id },
+            transaction)).ToList();
+
+        if (chunks.Count == 1)
+        {
+            await conn.ExecuteAsync(
+                "UPDATE ChapterChunks SET TranslatedText = @TranslatedText WHERE Id = @Id",
+                new { chunks[0].Id, chapter.TranslatedText },
+                transaction);
+        }
+        else if (chunks.Count > 1 && !string.IsNullOrEmpty(oldParagraph))
+        {
+            foreach (var chunk in chunks)
+            {
+                int idx = chunk.TranslatedText.IndexOf(oldParagraph, StringComparison.Ordinal);
+                if (idx >= 0)
+                {
+                    string updated = chunk.TranslatedText.Remove(idx, oldParagraph.Length).Insert(idx, newParagraph);
+                    await conn.ExecuteAsync(
+                        "UPDATE ChapterChunks SET TranslatedText = @TranslatedText WHERE Id = @Id",
+                        new { chunk.Id, TranslatedText = updated },
+                        transaction);
+                    break;
+                }
+            }
+        }
+
+        transaction.Commit();
+    }
+
     // ================= FTS5 & Translation Memory =================
 
     public async Task<List<FtsSearchResult>> SearchFtsAsync(long storyId, string queryText, bool searchTranslated = true, int limit = 50)

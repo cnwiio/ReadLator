@@ -91,12 +91,9 @@ public class GlossaryExtractor
             return new();
         }
 
-        string truncatedSource = _settings.GlossaryScanMaxWords > 0
-            ? TruncateWords(sourceText, _settings.GlossaryScanMaxWords)
-            : sourceText;
-        string truncatedTrans = _settings.GlossaryScanMaxWords > 0
-            ? TruncateWords(translatedText, _settings.GlossaryScanMaxWords)
-            : translatedText;
+        (string truncatedSource, string truncatedTrans) = _settings.GlossaryScanMaxWords > 0
+            ? TruncateTextBalanced(sourceText, translatedText, _settings.GlossaryScanMaxWords)
+            : (sourceText, translatedText);
 
         var existingSet = new HashSet<string>(
             existingGlossary.Select(g => g.SourceTerm.Trim().ToLowerInvariant())
@@ -184,43 +181,111 @@ public class GlossaryExtractor
 
     private static string? ExtractFirstJsonArray(string text)
     {
-        int start = text.IndexOf('[');
-        if (start < 0) return null;
+        string? fallbackEmptyArray = null;
+        int searchFrom = 0;
 
-        int depth = 0;
-        bool inQuotes = false;
-        bool escape = false;
-
-        for (int i = start; i < text.Length; i++)
+        while (searchFrom < text.Length)
         {
-            char c = text[i];
-            if (escape)
+            int start = text.IndexOf('[', searchFrom);
+            if (start < 0) break;
+
+            int depth = 0;
+            bool inQuotes = false;
+            bool escape = false;
+            string? candidate = null;
+
+            for (int i = start; i < text.Length; i++)
             {
-                escape = false;
-                continue;
-            }
-            if (inQuotes)
-            {
-                if (c == '\\') escape = true;
-                else if (c == '"') inQuotes = false;
-                continue;
+                char c = text[i];
+                if (escape)
+                {
+                    escape = false;
+                    continue;
+                }
+                if (inQuotes)
+                {
+                    if (c == '\\') escape = true;
+                    else if (c == '"') inQuotes = false;
+                    continue;
+                }
+
+                if (c == '"') inQuotes = true;
+                else if (c == '[') depth++;
+                else if (c == ']' && --depth == 0)
+                {
+                    candidate = text.Substring(start, i - start + 1);
+                    break;
+                }
             }
 
-            if (c == '"') inQuotes = true;
-            else if (c == '[') depth++;
-            else if (c == ']' && --depth == 0)
+            if (candidate != null)
             {
-                return text.Substring(start, i - start + 1);
+                try
+                {
+                    using var doc = JsonDocument.Parse(candidate);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                    {
+                        if (doc.RootElement.GetArrayLength() == 0)
+                        {
+                            fallbackEmptyArray ??= candidate;
+                        }
+                        else if (doc.RootElement.EnumerateArray().Any(e => e.ValueKind == JsonValueKind.Object))
+                        {
+                            return candidate;
+                        }
+                    }
+                }
+                catch
+                {
+                    // ไม่ใช่ JSON Array ที่สมบูรณ์ (เช่น [หมายเหตุ]) ข้ามไปหา '[' ถัดไป
+                }
             }
+
+            searchFrom = start + 1;
         }
 
-        return null;
+        return fallbackEmptyArray;
+    }
+
+    private static (string Source, string Translated) TruncateTextBalanced(string sourceText, string translatedText, int maxWords)
+    {
+        string truncatedSource = TruncateWords(sourceText, maxWords);
+        double keepRatio = sourceText.Length > 0
+            ? Math.Clamp((double)truncatedSource.Length / sourceText.Length, 0.0, 1.0)
+            : 1.0;
+
+        int hardCap = Math.Max(250, maxWords * 35);
+        int maxTransChars = keepRatio < 0.999
+            ? Math.Min((int)Math.Ceiling(translatedText.Length * keepRatio * 1.1), hardCap)
+            : hardCap;
+        maxTransChars = Math.Max(100, maxTransChars);
+
+        string truncatedTrans = translatedText.Length <= maxTransChars
+            ? translatedText
+            : TrimAtBoundary(translatedText, maxTransChars);
+
+        return (truncatedSource, truncatedTrans);
+    }
+
+    private static string TrimAtBoundary(string text, int maxChars)
+    {
+        if (text.Length <= maxChars) return text;
+        int minBoundary = Math.Max(0, maxChars - 80);
+        for (int i = maxChars; i >= minBoundary; i--)
+        {
+            if (text[i] == '\n' || text[i] == ' ')
+            {
+                return text.Substring(0, i).TrimEnd();
+            }
+        }
+        return text.Substring(0, maxChars);
     }
 
     private static string TruncateWords(string text, int maxWords)
     {
         var words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        if (words.Length <= maxWords) return text;
-        return string.Join(" ", words.Take(maxWords));
+        string byWhitespace = words.Length <= maxWords ? text : string.Join(" ", words.Take(maxWords));
+        int maxChars = Math.Max(250, maxWords * 12);
+        return byWhitespace.Length <= maxChars ? byWhitespace : TrimAtBoundary(byWhitespace, maxChars);
     }
 }

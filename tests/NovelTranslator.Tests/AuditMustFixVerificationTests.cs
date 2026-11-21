@@ -123,10 +123,10 @@ public class AuditMustFixVerificationTests : IDisposable
         vm.Stories.Add(story1);
         vm.Stories.Add(story2);
         vm.SelectedStory = story1;
-        for (int i = 0; i < 30 && vm.Chapters.Count == 0; i++) await Task.Delay(25);
+        for (int i = 0; i < 120 && vm.SelectedChapter == null; i++) await Task.Delay(25);
 
         var translateTask = vm.StartTranslationAsync();
-        await entered.Task;
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(vm.IsTranslating);
 
         await vm.DeleteChapterAsync();
@@ -183,10 +183,10 @@ public class AuditMustFixVerificationTests : IDisposable
         };
         vm.Stories.Add(story);
         vm.SelectedStory = story;
-        for (int i = 0; i < 30 && vm.Chapters.Count == 0; i++) await Task.Delay(25);
+        for (int i = 0; i < 120 && vm.SelectedChapter == null; i++) await Task.Delay(25);
 
         var translateTask = vm.StartTranslationAsync();
-        await chunk2Entered.Task;
+        await chunk2Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await Task.Delay(50);
 
         // Simulate stale UI editor content followed by Ctrl+S while chapter is actively translating
@@ -223,10 +223,13 @@ public class AuditMustFixVerificationTests : IDisposable
                 {
                     bothGlossaryFetched.TrySetResult();
                 }
-                await bothGlossaryFetched.Task;
+                await bothGlossaryFetched.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 return "[{\"source\":\"Valoria\",\"target\":\"วาโลเรีย\",\"category\":\"Location\",\"notes\":\"เมือง\"}]";
             }
-            return prompt.Contains("Arthur went") ? "อาเธอร์ไปวาโลเรีย" : "วาโลเรียต้อนรับอาเธอร์";
+            string userMsg = messages.Last().Content;
+            int markerIdx = userMsg.LastIndexOf("### ข้อความที่ต้องแปล:", StringComparison.Ordinal);
+            string target = markerIdx >= 0 ? userMsg.Substring(markerIdx) : userMsg;
+            return target.Contains("Arthur went") ? "อาเธอร์ไปวาโลเรีย" : "วาโลเรียต้อนรับอาเธอร์";
         });
 
         var settings = new AppSettings { MaxParallelChapters = 2, EnableAutoGlossaryScan = true };
@@ -236,7 +239,7 @@ public class AuditMustFixVerificationTests : IDisposable
         };
         vm.Stories.Add(story);
         vm.SelectedStory = story;
-        for (int i = 0; i < 30 && vm.Chapters.Count < 2; i++) await Task.Delay(25);
+        for (int i = 0; i < 120 && (vm.SelectedChapter == null || vm.FilteredChapters.Count < 2); i++) await Task.Delay(25);
 
         vm.Chapters[0].IsSelected = true;
         vm.Chapters[1].IsSelected = true;
@@ -284,10 +287,10 @@ public class AuditMustFixVerificationTests : IDisposable
         };
         vm.Stories.Add(story);
         vm.SelectedStory = story;
-        for (int i = 0; i < 30 && vm.Chapters.Count == 0; i++) await Task.Delay(25);
+        for (int i = 0; i < 120 && vm.SelectedChapter == null; i++) await Task.Delay(25);
 
         await vm.StartTranslationAsync();
-        await bgGlossaryEntered.Task;
+        await bgGlossaryEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         vm.StopTranslation();
         Assert.True(bgGlossaryToken.IsCancellationRequested);
@@ -323,7 +326,7 @@ public class AuditMustFixVerificationTests : IDisposable
 
         vm.LlmClientFactory = _ => fakeLlm2;
         await vm.RetranslateAllAsync();
-        await bgEntered2.Task;
+        await bgEntered2.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         await vm.ScanNewTermsAsync();
         Assert.True(bgGlossaryToken.IsCancellationRequested);
@@ -378,10 +381,10 @@ public class AuditMustFixVerificationTests : IDisposable
 
         vm.Stories.Add(story);
         vm.SelectedStory = story;
-        for (int i = 0; i < 30 && vm.Chapters.Count == 0; i++) await Task.Delay(25);
+        for (int i = 0; i < 120 && vm.SelectedChapter == null; i++) await Task.Delay(25);
 
         var translateTask = vm.StartTranslationAsync();
-        await chunk1Entered.Task;
+        await chunk1Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         // Mutate MainViewModel's settings mid-translation (simulating Settings save + ReloadSettings)
         vm.Settings.ModelName = "mutated-model";

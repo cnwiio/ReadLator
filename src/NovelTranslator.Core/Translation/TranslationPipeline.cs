@@ -245,36 +245,69 @@ public class TranslationPipeline
     }
 
     /// <summary>
-    /// แปลซ้ำเฉพาะย่อหน้าที่ผู้ใช้เลือก
+    /// แปลซ้ำเฉพาะย่อหน้าที่ผู้ใช้เลือก (ผ่าน Validation + Retry + Look-Ahead + Polish พร้อมบริบท)
     /// </summary>
     public async Task<string> RetranslateParagraphAsync(
         Story story,
         string selectedSourceParagraph,
         string? surroundingSourceContext,
         CancellationToken cancellationToken = default,
-        string? surroundingTranslationContext = null)
+        string? surroundingTranslationContext = null,
+        string? nextSourceContext = null)
     {
         var allGlossary = await _repository.GetGlossaryByStoryAsync(story.Id);
         var matchedGlossary = GlossaryService.FindMatchingEntries(selectedSourceParagraph, allGlossary);
 
-        var messages = PromptBuilder.BuildMessages(
-            story,
-            selectedSourceParagraph,
-            matchedGlossary,
-            surroundingSourceContext,
-            surroundingTranslationContext,
-            null,
-            _settings.CustomSystemPrompt,
-            null,
-            _settings.PovMode);
+        int maxAttempts = 1 + Math.Clamp(_settings.MaxRetryAttempts, 0, 5);
+        string? retryHint = null;
+        string draft = string.Empty;
 
-        var sb = new StringBuilder();
-        await foreach (var delta in _llmClient.StreamChatAsync(messages, _settings.Temperature, cancellationToken))
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            sb.Append(delta);
+            float attemptTemp = attempt == 1
+                ? _settings.Temperature
+                : Math.Min(0.8f, _settings.Temperature + 0.15f * (attempt - 1));
+
+            var messages = PromptBuilder.BuildMessages(
+                story,
+                selectedSourceParagraph,
+                matchedGlossary,
+                surroundingSourceContext,
+                surroundingTranslationContext,
+                retryHint,
+                _settings.CustomSystemPrompt,
+                nextSourceContext,
+                _settings.PovMode);
+
+            var sb = new StringBuilder();
+            await foreach (var delta in _llmClient.StreamChatAsync(messages, attemptTemp, cancellationToken))
+            {
+                sb.Append(delta);
+            }
+
+            var validation = OutputValidator.Validate(
+                selectedSourceParagraph,
+                sb.ToString(),
+                matchedGlossary,
+                _settings.StripThinkTags,
+                _settings.MaxEnglishRatioPercent,
+                _settings.CustomStripPrefixes,
+                story.TargetLang,
+                surroundingTranslationContext);
+
+            if (validation.IsValid)
+            {
+                draft = validation.CleanedText;
+                break;
+            }
+
+            retryHint = validation.RetryHint;
+            if (attempt >= maxAttempts)
+            {
+                draft = validation.CleanedText;
+            }
         }
 
-        string draft = OutputValidator.CleanPreamble(sb.ToString(), _settings.StripThinkTags, _settings.CustomStripPrefixes);
         if (_settings.EnablePolishMode && !string.IsNullOrWhiteSpace(draft))
         {
             string? polishModel = string.IsNullOrWhiteSpace(_settings.PolishModelName)
@@ -286,20 +319,35 @@ public class TranslationPipeline
                 selectedSourceParagraph,
                 draft,
                 matchedGlossary,
-                null,
+                surroundingTranslationContext,
                 _settings.CustomPolishSystemPrompt,
                 _settings.PovMode);
 
-            var polishSb = new StringBuilder();
-            await foreach (var delta in _llmClient.StreamChatAsync(polishMessages, _settings.Temperature, polishModel, cancellationToken))
+            try
             {
-                polishSb.Append(delta);
-            }
+                var polishSb = new StringBuilder();
+                await foreach (var delta in _llmClient.StreamChatAsync(polishMessages, _settings.Temperature, polishModel, cancellationToken))
+                {
+                    polishSb.Append(delta);
+                }
 
-            string polished = OutputValidator.CleanPreamble(polishSb.ToString(), _settings.StripThinkTags, _settings.CustomStripPrefixes);
-            if (!string.IsNullOrWhiteSpace(polished))
+                var polishValidation = OutputValidator.Validate(
+                    selectedSourceParagraph,
+                    polishSb.ToString(),
+                    matchedGlossary,
+                    _settings.StripThinkTags,
+                    _settings.MaxEnglishRatioPercent,
+                    _settings.CustomStripPrefixes,
+                    story.TargetLang,
+                    surroundingTranslationContext);
+                if (polishValidation.IsValid && !string.IsNullOrWhiteSpace(polishValidation.CleanedText))
+                {
+                    return polishValidation.CleanedText;
+                }
+            }
+            catch (InvalidOperationException ex) when (LlmClient.IsLengthTruncationException(ex))
             {
-                return polished;
+                // คืนค่าร่างแรกที่ผ่านแล้วหากรอบเกลาคำยาวเกิน max_tokens
             }
         }
 
@@ -308,6 +356,7 @@ public class TranslationPipeline
 
     private async Task<string> StreamChunkWithProgressAsync(
         List<ChatMessage> messages,
+        float temperature,
         string? modelOverride,
         string statusPrefix,
         List<ChapterChunk> chunks,
@@ -324,7 +373,7 @@ public class TranslationPipeline
         int wordCount = 0;
         bool inWord = false;
 
-        await foreach (var delta in _llmClient.StreamChatAsync(messages, _settings.Temperature, modelOverride, cancellationToken))
+        await foreach (var delta in _llmClient.StreamChatAsync(messages, temperature, modelOverride, cancellationToken))
         {
             chunkSb.Append(delta);
             bool hasNewline = false;
@@ -417,11 +466,16 @@ public class TranslationPipeline
                 StatusMessage = $"กำลังแปลส่วนที่ {chunkIndex + 1}/{chunks.Count} (รอบที่ {attempt})..."
             });
 
+            float attemptTemp = attempt == 1
+                ? _settings.Temperature
+                : Math.Min(0.8f, _settings.Temperature + 0.15f * (attempt - 1));
+
             string rawResult;
             try
             {
                 rawResult = await StreamChunkWithProgressAsync(
                     messages,
+                    attemptTemp,
                     modelOverride: null,
                     statusPrefix: $"กำลังแปลส่วนที่ {chunkIndex + 1}/{chunks.Count}",
                     chunks,
@@ -494,13 +548,15 @@ public class TranslationPipeline
                 matchedGlossary,
                 _settings.StripThinkTags,
                 _settings.MaxEnglishRatioPercent,
-                _settings.CustomStripPrefixes);
+                _settings.CustomStripPrefixes,
+                story.TargetLang,
+                previousTranslationContext);
 
             if (validation.IsValid)
             {
                 translatedChunk = validation.CleanedText;
-                hasWarning = validation.HasParagraphMismatchWarning;
-                warningMessage = validation.RetryHint ?? string.Empty;
+                hasWarning = validation.HasWarning;
+                warningMessage = validation.WarningMessage ?? validation.RetryHint ?? string.Empty;
                 validated = true;
             }
             else
@@ -542,6 +598,7 @@ public class TranslationPipeline
             {
                 string rawPolished = await StreamChunkWithProgressAsync(
                     polishMessages,
+                    _settings.Temperature,
                     modelOverride: polishModel,
                     statusPrefix: $"กำลังเกลาคำส่วนที่ {chunkIndex + 1}/{chunks.Count}",
                     chunks,
@@ -558,12 +615,14 @@ public class TranslationPipeline
                     matchedGlossary,
                     _settings.StripThinkTags,
                     _settings.MaxEnglishRatioPercent,
-                    _settings.CustomStripPrefixes);
+                    _settings.CustomStripPrefixes,
+                    story.TargetLang,
+                    previousTranslationContext);
                 if (polishValidation.IsValid)
                 {
                     translatedChunk = polishValidation.CleanedText;
-                    hasWarning = polishValidation.HasParagraphMismatchWarning;
-                    warningMessage = polishValidation.RetryHint ?? string.Empty;
+                    hasWarning = polishValidation.HasWarning;
+                    warningMessage = polishValidation.WarningMessage ?? polishValidation.RetryHint ?? string.Empty;
                 }
             }
             catch (InvalidOperationException ex) when (LlmClient.IsLengthTruncationException(ex))
