@@ -186,6 +186,7 @@ public class TranslationPipelineTests : IDisposable
 
         var settings = new AppSettings
         {
+            Backend = BackendType.Custom,
             MaxChunkWords = 3,
             EnablePolishMode = true,
             PolishModelName = "polish-model"
@@ -585,7 +586,9 @@ public class TranslationPipelineTests : IDisposable
 
         Assert.Equal("สวัสดี", sb.ToString());
         Assert.Equal(3, calls);
-        Assert.Equal(new[] { TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(4) }, delays);
+        Assert.Equal(2, delays.Count);
+        Assert.InRange(delays[0].TotalSeconds, 2.39, 3.61);
+        Assert.InRange(delays[1].TotalSeconds, 3.19, 4.81);
         Assert.True(reachedEof);
     }
 
@@ -628,7 +631,9 @@ public class TranslationPipelineTests : IDisposable
 
         Assert.Equal("ผ่านแล้ว", sb.ToString());
         Assert.Equal(3, calls);
-        Assert.Equal(new[] { TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4) }, delays);
+        Assert.Equal(2, delays.Count);
+        Assert.InRange(delays[0].TotalSeconds, 1.59, 2.41);
+        Assert.InRange(delays[1].TotalSeconds, 3.19, 4.81);
     }
 
     [Fact]

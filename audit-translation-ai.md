@@ -5,7 +5,7 @@
 
 ---
 
-## สถานะสิ่งที่แก้ไขเสร็จแล้วใน v7.14 – v7.16
+## สถานะสิ่งที่แก้ไขเสร็จแล้วใน v7.14 – v7.17
 
 | รายการ | เวอร์ชันที่แก้ | สถานะ |
 |---|---|---|
@@ -14,10 +14,11 @@
 | Parallel Chapters + `PRAGMA busy_timeout = 5000` + `isPipelineActive` guard | v7.14 | ✅ แก้ไขแล้ว (`MainViewModel.cs`, `NovelDatabase.cs`, `AppSettings.cs`) |
 | **Must Fix #1–#12** (Close flush/recovery, Translation guards, Save lock guard, Parallel Glossary dedup, Cancel background scan, Settings snapshot, Mid-stream 0-token retry, Auto-split on `finish_reason: length`, Non-streaming JSON, Reasoning 400 fallback + `reasoning_content`, Versioned endpoint URL, Search & Replace `ChapterChunks` sync) | **v7.15** | ✅ แก้ไข & ตรวจผ่าน 12/12 ([audit-baseline-v7.14.md](file:///d:/Work/Other/ReadLator/audit-baseline-v7.14.md)) |
 | **Should Fix #13–#21 + Test Settings Isolation + Designer Report** (Repetition loop check, Retry Temp nudge, `Chunker` single-`\n`/CJK/unclosed quote/abbreviations, `OutputValidator` multi-lang/CJK/case-insensitive Glossary, `<thought>`/trailing note/single-line fence, Context Echo strip + Glossary missing warning, UI Chunk Warnings, `RetranslateParagraph` upgrade + Chunk sync, Balanced Thai Glossary truncation + robust JSON array, แยก settings ของชุดทดสอบไม่ให้ทับ `%APPDATA%`) | **v7.16** | ✅ แก้ไข & ตรวจผ่าน 21/21 + Live AI Benchmark ([test-report.md](file:///d:/Work/Other/ReadLator/test-report.md)) |
+| **Pro Opt #22–#26** (Local Two-Pass Polish Mode, ±20% Jitter + Shared 429 Cooldown, Single-call `TestConnectionWithModelsAsync`, Multi-language CJK POV + `127.0.0.1` hint + Truncated payload debug preview, Windows DPAPI `ApiKey` encryption + Ollama `keep_alive: "15m"`) | **v7.17** | ✅ แก้ไขครบทั้งหมด **26/26** รายการ & ตรวจผ่าน 177/177 ([test-report.md](file:///d:/Work/Other/ReadLator/test-report.md)) |
 
 ---
 
-## ตารางสรุปช่องโหว่และวิธีอัปเกรดที่ยังค้างอยู่ / สถานะล่าสุด (ทั้งหมด 26 รายการ)
+## ตารางสรุปช่องโหว่และวิธีอัปเกรดที่ยังค้างอยู่ / สถานะล่าสุด (ทั้งหมด 26 รายการ — แก้ไขครบ 100%)
 
 | ระดับ | # | หัวข้อ | ไฟล์หลัก | สถานะ / รายละเอียด |
 |---|---|---|---|---|
@@ -42,11 +43,11 @@
 | **✅ Fixed (v7.16)** | **19** | Warning ของ Chunk ถูกเก็บลง DB แต่ไม่โชว์ใน UI | `MainViewModel.cs` | ✅ สรุป `(มีข้อควรตรวจสอบ N ส่วน)` บน `ProgressText` ทั้งตอนแปลเดี่ยว, Parallel, และหลัง Auto-Glossary |
 | **✅ Fixed (v7.16)** | **20** | `RetranslateParagraphAsync` ขาด Validate/Retry/Look-Ahead | `TranslationPipeline.cs` / `NovelRepository.cs` / `MainViewModel.cs` | ✅ ผ่าน Validate + Retry + Look-Ahead + บริบท Polish พร้อมซิงก์ `Chapters` + `ChapterChunks` ใน Transaction เดียว |
 | **✅ Fixed (v7.16)** | **21** | `GlossaryExtractor` ตัดข้อความไทยไม่สมดุล & Parse `[` แรกพลาด | `GlossaryExtractor.cs` | ✅ `ExtractFirstJsonArray` ข้าม `[หมายเหตุ]` หา JSON Array จริง และตัดฝั่งไทยตามสัดส่วนต้นฉบับ |
-| **🟢 Pro Opt** | **22** | Two-Pass Polish Mode ลด VRAM Swap บน Local LLM | `TranslationPipeline.cs` | ถ้า `PolishModelName != ModelName` บน Local ควรแปลร่างครบทุกส่วนก่อนแล้วค่อยเกลา (โหลดโมเดลแค่ 2 รอบ) |
-| **🟢 Pro Opt** | **23** | Jitter & Shared Cooldown สำหรับ 429 ในโหมด Parallel | `LlmClient.cs` | กันอาการ Thundering Herd เวลากลับมาชน Rate Limit 429 พร้อมกันหลายตอน |
-| **🟢 Pro Opt** | **24** | `TestConnectionAsync` เรียก `/v1/models` ซ้ำ 2 รอบ | `SettingsViewModel.cs` | เรียก `TestConnectionAsync` แล้วตามด้วย `GetModelsAsync` ทันที เปลือง ~500KB–1MB บน OpenRouter |
-| **🟢 Pro Opt** | **25** | POV Auto-Detect หลายภาษา + Hint `127.0.0.1` + ตัด Payload Error | `PromptBuilder.cs` / `LlmClient.cs` | เพิ่มตรวจสรรพนาม CJK, รองรับ `127.0.0.1` ในข้อความแนะนำ Ollama/LM Studio, และย่อ Payload ใน Error |
-| **🟢 Pro Opt** | **26** | ความปลอดภัย API Key & Ollama `keep_alive` | `AppSettings.cs` / `LlmClient.cs` | เข้ารหัส `ApiKey` บน Windows (DPAPI) และเพิ่ม option `keep_alive` ไม่ให้ Ollama unload VRAM ทุก 5 นาที |
+| **✅ Fixed (v7.17)** | **22** | Two-Pass Polish Mode ลด VRAM Swap บน Local LLM | `TranslationPipeline.cs` | ✅ แปลร่างครบทุกส่วนก่อนแล้วค่อยเกลาคำรวดเดียวบน Local LLM เมื่อตั้ง `PolishModelName != ModelName` |
+| **✅ Fixed (v7.17)** | **23** | Jitter & Shared Cooldown สำหรับ 429 ในโหมด Parallel | `LlmClient.cs` | ✅ เพิ่ม random jitter `±20%` และ `HostRateLimitUntilUtc` cooldown ระดับ host กัน Parallel 429 ซ้ำซ้อน |
+| **✅ Fixed (v7.17)** | **24** | `TestConnectionAsync` เรียก `/v1/models` ซ้ำ 2 รอบ | `SettingsViewModel.cs` / `ILlmClient.cs` / `LlmClient.cs` | ✅ เพิ่ม `TestConnectionWithModelsAsync` ดึงรายชื่อโมเดลและตรวจเชื่อมต่อใน HTTP call เดียว |
+| **✅ Fixed (v7.17)** | **25** | POV Auto-Detect หลายภาษา + Hint `127.0.0.1` + ตัด Payload Error | `PromptBuilder.cs` / `LlmClient.cs` | ✅ เพิ่มสรรพนามจีน/ญี่ปุ่น/เกาหลีใน `DetectPovHint`, รองรับ `127.0.0.1`, และย่อ Payload Error ไม่เกิน `2000` อักขระ |
+| **✅ Fixed (v7.17)** | **26** | ความปลอดภัย API Key & Ollama `keep_alive` | `AppSettings.cs` / `LlmClient.cs` | ✅ เข้ารหัส `ApiKey` บน Windows ด้วย DPAPI (`dpapi:...`) พร้อมอ่านไฟล์เดิมอัตโนมัติ และส่ง `OllamaKeepAlive` (`15m`) |
 
 ---
 
@@ -227,6 +228,8 @@
 ---
 
 ## 🟢 Section 3: Pro-Level Optimizations & Hardening (ประสิทธิภาพ, UX และความปลอดภัย)
+
+> **สถานะใน v7.17:** ✅ แก้ไขครบทั้ง 5 รายการ (#22–#26) และผ่านชุดทดสอบ `AuditProOptVerificationTests` (5/5) + Live AI Benchmark + Regression Suite รวม 177/177 แล้ว (**ครบทั้งหมด 26/26 รายการ**, ดูผลทดสอบฉบับ Designer ที่ [test-report.md](file:///d:/Work/Other/ReadLator/test-report.md))
 
 ### 22. Two-Pass Polish Mode บน Local LLM เพื่อลดการสลับโมเดลใน VRAM (`2×N` → `2` รอบ)
 - **ตำแหน่ง:** [TranslationPipeline.cs](file:///d:/Work/Other/ReadLator/src/NovelTranslator.Core/Translation/TranslationPipeline.cs#L216-L263)

@@ -146,7 +146,12 @@ try {
         @{ Test = "ShouldFix18_ContextEchoAndMissingGlossary_HandlesEchoAndWarnsMissingTerm"; Label = "ตัดย่อหน้าบริบทที่ AI เผลอแปลซ้ำ และเตือนเมื่อตกคำศัพท์สำคัญใน Glossary"; Group = "คุณภาพคำแปล" },
         @{ Test = "ShouldFix19_ChunkWarnings_DisplayedInMainViewModelProgressText"; Label = "แสดงคำเตือนให้ผู้ใช้เห็นชัดบนแถบสถานะเมื่อมีส่วนที่ควรตรวจทาน"; Group = "คุณภาพคำแปล" },
         @{ Test = "ShouldFix20_RetranslateParagraph_ValidatesRetriesAndSyncsChapterChunks"; Label = "ปุ่มแปลซ้ำเฉพาะย่อหน้าตรวจสอบคุณภาพ, ลองใหม่เมื่อพลาด, และจำค่าลงฐานข้อมูล"; Group = "คุณภาพคำแปล" },
-        @{ Test = "ShouldFix21_GlossaryExtractor_BalancedThaiTruncationAndRobustJsonArray"; Label = "สกัดคำศัพท์ภาษาไทยในสัดส่วนที่พอดี และดึง JSON ศัพท์ได้แม้มีวงเล็บหมายเหตุนำหน้า"; Group = "คุณภาพคำแปล" }
+        @{ Test = "ShouldFix21_GlossaryExtractor_BalancedThaiTruncationAndRobustJsonArray"; Label = "สกัดคำศัพท์ภาษาไทยในสัดส่วนที่พอดี และดึง JSON ศัพท์ได้แม้มีวงเล็บหมายเหตุนำหน้า"; Group = "คุณภาพคำแปล" },
+        @{ Test = "ProOpt22_LocalTwoPassPolish_BatchesDraftsBeforePolishToMinimizeModelSwaps"; Label = "โหมดเกลาคำบน AI เครื่องตัวเองแปลร่างครบทั้งตอนก่อนค่อยเกลาคำ ลดการสลับโมเดลใน VRAM"; Group = "ประสิทธิภาพขั้นสูง" },
+        @{ Test = "ProOpt23_RateLimit429_AppliesJitterAndSharesCooldownAcrossWorkers"; Label = "สุ่มระยะเวลาหน่วงและแชร์คิวพักอัตโนมัติระหว่างหลายตอนเมื่อชน Rate Limit 429"; Group = "ประสิทธิภาพขั้นสูง" },
+        @{ Test = "ProOpt24_TestConnectionAsync_FetchesModelsEndpointOnlyOnce"; Label = "กดปุ่มทดสอบการเชื่อมต่อในหน้าตั้งค่าดึงข้อมูลรายชื่อโมเดลเพียงรอบเดียว"; Group = "ประสิทธิภาพขั้นสูง" },
+        @{ Test = "ProOpt25_MultiLangPov127001HintAndPayloadErrorTruncation"; Label = "จับมุมมองตัวละคร (POV) หลายภาษา (จีน/ญี่ปุ่น/เกาหลี), รองรับ 127.0.0.1 และย่อ Error ยาวๆ"; Group = "ประสิทธิภาพขั้นสูง" },
+        @{ Test = "ProOpt26_DpapiApiKeyEncryptionAndOllamaKeepAlive"; Label = "เข้ารหัส API Key บน Windows (DPAPI) อัตโนมัติ และส่ง keep_alive รักษาโมเดล Ollama ใน VRAM"; Group = "ประสิทธิภาพขั้นสูง" }
     )
 
     $md = New-Object System.Collections.Generic.List[string]
@@ -291,7 +296,7 @@ try {
     $md.Add("<summary>ข้อมูลเทคนิคสำหรับนักพัฒนา (คลิกเพื่อดูรายละเอียด)</summary>")
     $md.Add("")
     $md.Add("- Test Assembly: Release (``net10.0``) — ผ่าน ``$passedTests/$totalTests`` (ไม่ผ่าน ``$failedTests``)")
-    $md.Add("- Verification Suites: ``AuditMustFixVerificationTests``, ``AuditShouldFixVerificationTests``, ``DesignerLiveBenchmarkTests``")
+    $md.Add("- Verification Suites: ``AuditMustFixVerificationTests``, ``AuditShouldFixVerificationTests``, ``AuditProOptVerificationTests``, ``DesignerLiveBenchmarkTests``")
     $md.Add("")
     $md.Add("</details>")
 

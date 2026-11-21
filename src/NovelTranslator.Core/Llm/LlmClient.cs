@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
@@ -34,6 +35,23 @@ public class LlmClient : ILlmClient
     };
 
     private const int MaxTransientRetries = 3;
+    private const int MaxErrorPayloadPreviewChars = 2000;
+    private static readonly ConcurrentDictionary<string, DateTimeOffset> HostRateLimitUntilUtc = new(StringComparer.OrdinalIgnoreCase);
+
+    internal static void ClearRateLimitCooldowns() => HostRateLimitUntilUtc.Clear();
+
+    internal static string FormatPayloadPreview(string? json)
+    {
+        if (string.IsNullOrEmpty(json)) return string.Empty;
+        return json.Length <= MaxErrorPayloadPreviewChars
+            ? json
+            : $"{json.Substring(0, MaxErrorPayloadPreviewChars)}\n... [truncated, total {json.Length} chars]";
+    }
+
+    private static string GetHostKey(string url)
+        => Uri.TryCreate(url, UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.Authority)
+            ? uri.Authority
+            : url;
 
     private readonly HttpClient _httpClient;
     private readonly AppSettings _settings;
@@ -230,6 +248,10 @@ public class LlmClient : ILlmClient
         {
             payload["frequency_penalty"] = Math.Round(_settings.FrequencyPenalty, 2);
         }
+        if (_settings.Backend == BackendType.Ollama && !string.IsNullOrWhiteSpace(_settings.OllamaKeepAlive))
+        {
+            payload["keep_alive"] = _settings.OllamaKeepAlive.Trim();
+        }
 
         return payload;
     }
@@ -407,7 +429,7 @@ public class LlmClient : ILlmClient
                         errorProp.TryGetProperty("message", out var msgProp)
             ? (msgProp.GetString() ?? errorProp.ToString())
             : errorProp.ToString();
-        throw new Exception($"AI Server ส่งข้อผิดพลาดระหว่างสตรีม: {errMsg}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{json}");
+        throw new Exception($"AI Server ส่งข้อผิดพลาดระหว่างสตรีม: {errMsg}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{FormatPayloadPreview(json)}");
     }
 
     private static (string? Text, bool TruncatedByLength) ParseNonStreamingChatJson(string fullJson, string url, string requestJson)
@@ -465,7 +487,7 @@ public class LlmClient : ILlmClient
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new Exception($"การเชื่อมต่อไปยัง AI หมดเวลาระหว่างรับข้อมูล (Stream Timeout)\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{json}", ex);
+            throw new Exception($"การเชื่อมต่อไปยัง AI หมดเวลาระหว่างรับข้อมูล (Stream Timeout)\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{FormatPayloadPreview(json)}", ex);
         }
     }
 
@@ -500,9 +522,20 @@ public class LlmClient : ILlmClient
     {
         bool adaptedMaxTokens = false;
         bool adaptedTemperature = false;
+        string hostKey = GetHostKey(url);
 
         for (int attempt = 0; ; )
         {
+            if (attempt == 0 && HostRateLimitUntilUtc.TryGetValue(hostKey, out var rateLimitUntil))
+            {
+                TimeSpan wait = rateLimitUntil - DateTimeOffset.UtcNow;
+                if (wait > TimeSpan.Zero)
+                {
+                    var delayFn = DelayAsync ?? Task.Delay;
+                    await delayFn(TimeSpan.FromSeconds(Math.Min(wait.TotalSeconds, 30.0)), cancellationToken);
+                }
+            }
+
             string json = JsonSerializer.Serialize(payload);
             using var request = CreateRequest(HttpMethod.Post, url);
             request.Content = new StringContent(json, Encoding.UTF8, "application/json");
@@ -526,6 +559,11 @@ public class LlmClient : ILlmClient
             if (IsTransientStatusCode(response.StatusCode) && attempt < MaxTransientRetries)
             {
                 TimeSpan delay = GetTransientRetryDelay(response, attempt);
+                if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                {
+                    DateTimeOffset until = DateTimeOffset.UtcNow + delay;
+                    HostRateLimitUntilUtc.AddOrUpdate(hostKey, until, (_, prev) => until > prev ? until : prev);
+                }
                 try { await response.Content.ReadAsStringAsync(cancellationToken); } catch { }
                 response.Dispose();
 
@@ -569,7 +607,7 @@ public class LlmClient : ILlmClient
                 }
 
                 response.Dispose();
-                throw new Exception($"AI Server ตอบกลับสถานะข้อผิดพลาด {(int)response.StatusCode}: {errorBody}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{json}");
+                throw new Exception($"AI Server ตอบกลับสถานะข้อผิดพลาด {(int)response.StatusCode}: {errorBody}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{FormatPayloadPreview(json)}");
             }
 
             if (!response.IsSuccessStatusCode)
@@ -577,9 +615,10 @@ public class LlmClient : ILlmClient
                 string errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
                 int status = (int)response.StatusCode;
                 response.Dispose();
-                throw new Exception($"AI Server ตอบกลับสถานะข้อผิดพลาด {status}: {errorBody}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{json}");
+                throw new Exception($"AI Server ตอบกลับสถานะข้อผิดพลาด {status}: {errorBody}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{FormatPayloadPreview(json)}");
             }
 
+            HostRateLimitUntilUtc.TryRemove(hostKey, out _);
             return (response, json);
         }
     }
@@ -596,11 +635,12 @@ public class LlmClient : ILlmClient
             headerDelay = retryDate - DateTimeOffset.UtcNow;
         }
 
-        double seconds = headerDelay.HasValue
+        double baseSeconds = headerDelay.HasValue
             ? Math.Clamp(headerDelay.Value.TotalSeconds, 1.0, 30.0)
             : Math.Pow(2, attempt + 1); // 2s, 4s, 8s
 
-        return TimeSpan.FromSeconds(seconds);
+        double jitterFactor = 0.8 + (Random.Shared.NextDouble() * 0.4); // +/- 20%
+        return TimeSpan.FromSeconds(Math.Max(0.5, baseSeconds * jitterFactor));
     }
 
     private static async Task DrainToEofQuietlyAsync(StreamReader reader, CancellationToken cancellationToken)
@@ -636,11 +676,11 @@ public class LlmClient : ILlmClient
         }
         catch (HttpRequestException ex)
         {
-            throw new Exception($"{FormatConnectionError(ex)}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{json}", ex);
+            throw new Exception($"{FormatConnectionError(ex)}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{FormatPayloadPreview(json)}", ex);
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new Exception($"การเชื่อมต่อไปยัง AI หมดเวลา (Timeout)\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{json}", ex);
+            throw new Exception($"การเชื่อมต่อไปยัง AI หมดเวลา (Timeout)\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{FormatPayloadPreview(json)}", ex);
         }
     }
 
@@ -694,28 +734,38 @@ public class LlmClient : ILlmClient
         }
     }
 
-    public async Task<(bool Success, string Message)> TestConnectionAsync(CancellationToken cancellationToken = default)
+    public async Task<(bool Success, string Message, List<ModelInfo> Models)> TestConnectionWithModelsAsync(CancellationToken cancellationToken = default)
     {
         try
         {
             var models = await GetModelsAsync(cancellationToken);
-            return (true, $"เชื่อมต่อสำเร็จ! พบโมเดลทั้งหมด {models.Count} ตัว");
+            return (true, $"เชื่อมต่อสำเร็จ! พบโมเดลทั้งหมด {models.Count} ตัว", models);
         }
         catch (Exception ex)
         {
-            return (false, ex.Message);
+            return (false, ex.Message, new List<ModelInfo>());
         }
+    }
+
+    public async Task<(bool Success, string Message)> TestConnectionAsync(CancellationToken cancellationToken = default)
+    {
+        var (success, message, _) = await TestConnectionWithModelsAsync(cancellationToken);
+        return (success, message);
     }
 
     private string FormatConnectionError(HttpRequestException ex)
     {
-        if (_settings.Backend == BackendType.Ollama && _settings.BaseUrl.Contains("localhost:11434"))
+        if (_settings.Backend == BackendType.Ollama &&
+            (_settings.BaseUrl.Contains("localhost:11434", StringComparison.OrdinalIgnoreCase) ||
+             _settings.BaseUrl.Contains("127.0.0.1:11434", StringComparison.OrdinalIgnoreCase)))
         {
-            return "ไม่พบ Ollama ที่ localhost:11434 กรุณาเปิดโปรแกรม Ollama ก่อนใช้งาน";
+            return "ไม่พบ Ollama ที่ localhost:11434 (หรือ 127.0.0.1:11434) กรุณาเปิดโปรแกรม Ollama ก่อนใช้งาน";
         }
-        if (_settings.Backend == BackendType.LmStudio && _settings.BaseUrl.Contains("localhost:1234"))
+        if (_settings.Backend == BackendType.LmStudio &&
+            (_settings.BaseUrl.Contains("localhost:1234", StringComparison.OrdinalIgnoreCase) ||
+             _settings.BaseUrl.Contains("127.0.0.1:1234", StringComparison.OrdinalIgnoreCase)))
         {
-            return "ไม่พบ LM Studio ที่ localhost:1234 กรุณาเปิด Local Server ในโปรแกรม LM Studio ก่อนใช้งาน";
+            return "ไม่พบ LM Studio ที่ localhost:1234 (หรือ 127.0.0.1:1234) กรุณาเปิด Local Server ในโปรแกรม LM Studio ก่อนใช้งาน";
         }
         return $"ไม่สามารถเชื่อมต่อไปยัง AI Backend ที่ {_settings.BaseUrl} ได้: {ex.Message}";
     }

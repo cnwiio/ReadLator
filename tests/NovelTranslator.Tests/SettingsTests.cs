@@ -96,8 +96,13 @@ public class SettingsTests
             Assert.True(File.Exists(path));
             Assert.False(File.Exists(path + ".tmp"));
             string json = File.ReadAllText(path);
-            Assert.Contains("new-key", json);
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.Contains("dpapi:", json);
+                Assert.DoesNotContain("new-key", json);
+            }
             Assert.DoesNotContain("old-key", json);
+            Assert.Equal("new-key", AppSettings.Load(path).ApiKey);
         }
         finally
         {

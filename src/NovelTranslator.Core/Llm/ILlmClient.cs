@@ -49,4 +49,11 @@ public interface ILlmClient
     Task<List<ModelInfo>> GetModelsAsync(CancellationToken cancellationToken = default);
 
     Task<(bool Success, string Message)> TestConnectionAsync(CancellationToken cancellationToken = default);
+
+    async Task<(bool Success, string Message, List<ModelInfo> Models)> TestConnectionWithModelsAsync(CancellationToken cancellationToken = default)
+    {
+        var (ok, msg) = await TestConnectionAsync(cancellationToken);
+        var models = ok ? await GetModelsAsync(cancellationToken) : new List<ModelInfo>();
+        return (ok, msg, models);
+    }
 }

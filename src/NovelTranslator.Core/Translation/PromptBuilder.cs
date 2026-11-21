@@ -103,12 +103,14 @@ public class PromptBuilder
         };
     }
 
-    private static readonly Regex QuotedDialogueRegex = new(@"[""“][^""”]*[""”]", RegexOptions.Singleline | RegexOptions.Compiled);
+    private static readonly Regex QuotedDialogueRegex = new(@"[""“][^""”]*[""”]|「[^」]*」|『[^』]*』", RegexOptions.Singleline | RegexOptions.Compiled);
     private static readonly Regex FirstPersonPronounRegex = new(@"\b(I|me|my|mine|myself|I'm|I've|I'll|I'd)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex ThirdPersonPronounRegex = new(@"\b(he|him|his|she|her|hers|they|them|their)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex CjkFirstPersonRegex = new(@"我|私|俺|僕|わたし|ぼく|おれ|나는|내가|저는|제가|나의", RegexOptions.Compiled);
+    private static readonly Regex CjkThirdPersonRegex = new(@"他|她|彼|彼女|그녀|그는|그가|그들", RegexOptions.Compiled);
 
     /// <summary>
-    /// สแกนมุมมองการเล่าเรื่อง (POV) จากเนื้อหานอกเครื่องหมายคำพูด (Narration only)
+    /// สแกนมุมมองการเล่าเรื่อง (POV) จากเนื้อหานอกเครื่องหมายคำพูด (รองรับทั้งอังกฤษและ CJK/เกาหลี)
     /// </summary>
     public static string DetectPovHint(string text)
     {
@@ -117,13 +119,8 @@ public class PromptBuilder
         // ลบข้อความในเครื่องหมายคำพูดออกเพื่อไม่ให้สรรพนามในบทสนทนาหลอกตัวตรวจจับ
         string narrationOnly = QuotedDialogueRegex.Replace(text, " ");
 
-        // นับสรรพนามบุรุษที่ 1 ในบทบรรยาย
-        var firstPersonMatches = FirstPersonPronounRegex.Matches(narrationOnly);
-        // นับสรรพนามบุรุษที่ 3 ในบทบรรยาย
-        var thirdPersonMatches = ThirdPersonPronounRegex.Matches(narrationOnly);
-
-        int firstCount = firstPersonMatches.Count;
-        int thirdCount = thirdPersonMatches.Count;
+        int firstCount = FirstPersonPronounRegex.Matches(narrationOnly).Count + CjkFirstPersonRegex.Matches(narrationOnly).Count;
+        int thirdCount = ThirdPersonPronounRegex.Matches(narrationOnly).Count + CjkThirdPersonRegex.Matches(narrationOnly).Count;
 
         if (firstCount >= 3 && firstCount * 1.5 >= thirdCount)
         {

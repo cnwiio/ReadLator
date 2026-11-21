@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 
@@ -166,6 +167,7 @@ public class AppSettings
     public long? LastSelectedStoryId { get; set; }
     public long? LastSelectedChapterId { get; set; }
     public bool HasCompletedFirstRun { get; set; } = false;
+    public string OllamaKeepAlive { get; set; } = "15m";
 
     public AppSettings Clone()
     {
@@ -188,6 +190,8 @@ public class AppSettings
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private static readonly object FileLock = new();
+    private const string DpapiPrefix = "dpapi:";
+    private const int CryptProtectUiForbidden = 0x1;
 
     /// <summary>
     /// Optional path override used by automated tests to avoid mutating the user's real settings.json.
@@ -232,7 +236,7 @@ public class AppSettings
                         var settings = JsonSerializer.Deserialize<AppSettings>(json);
                         if (settings != null)
                         {
-                            settings.ApiKey = SanitizeApiKey(settings.ApiKey, out _, out _);
+                            settings.ApiKey = SanitizeApiKey(UnprotectApiKey(settings.ApiKey), out _, out _);
                             return settings;
                         }
                     }
@@ -254,13 +258,16 @@ public class AppSettings
     {
         string path = string.IsNullOrWhiteSpace(targetPath) ? GetSettingsFilePath() : targetPath;
         string tempPath = path + ".tmp";
+        var snapshot = Clone();
+        snapshot.ApiKey = ProtectApiKey(snapshot.ApiKey);
+
         lock (FileLock)
         {
             for (int attempt = 0; attempt < 3; attempt++)
             {
                 try
                 {
-                    string json = JsonSerializer.Serialize(this, JsonOptions);
+                    string json = JsonSerializer.Serialize(snapshot, JsonOptions);
                     using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
                     using (var writer = new StreamWriter(stream))
                     {
@@ -275,6 +282,106 @@ public class AppSettings
                     Thread.Sleep(50);
                 }
             }
+        }
+    }
+
+    private static string ProtectApiKey(string? rawKey)
+    {
+        if (string.IsNullOrWhiteSpace(rawKey)) return string.Empty;
+        if (rawKey.StartsWith(DpapiPrefix, StringComparison.Ordinal)) return rawKey;
+        if (!OperatingSystem.IsWindows()) return rawKey;
+
+        try
+        {
+            byte[] plainBytes = Encoding.UTF8.GetBytes(rawKey);
+            byte[] encrypted = RunDpapi(plainBytes, protect: true);
+            return DpapiPrefix + Convert.ToBase64String(encrypted);
+        }
+        catch
+        {
+            return rawKey;
+        }
+    }
+
+    private static string UnprotectApiKey(string? storedKey)
+    {
+        if (string.IsNullOrWhiteSpace(storedKey)) return string.Empty;
+        if (!storedKey.StartsWith(DpapiPrefix, StringComparison.Ordinal)) return storedKey;
+        if (!OperatingSystem.IsWindows()) return string.Empty;
+
+        try
+        {
+            byte[] cipherBytes = Convert.FromBase64String(storedKey.Substring(DpapiPrefix.Length));
+            byte[] plain = RunDpapi(cipherBytes, protect: false);
+            return Encoding.UTF8.GetString(plain);
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DataBlob
+    {
+        public int cbData;
+        public IntPtr pbData;
+    }
+
+    [DllImport("crypt32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CryptProtectData(
+        ref DataBlob pDataIn,
+        string? szDataDescr,
+        IntPtr pOptionalEntropy,
+        IntPtr pvReserved,
+        IntPtr pPromptStruct,
+        int dwFlags,
+        out DataBlob pDataOut);
+
+    [DllImport("crypt32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CryptUnprotectData(
+        ref DataBlob pDataIn,
+        IntPtr ppszDataDescr,
+        IntPtr pOptionalEntropy,
+        IntPtr pvReserved,
+        IntPtr pPromptStruct,
+        int dwFlags,
+        out DataBlob pDataOut);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr LocalFree(IntPtr hMem);
+
+    private static byte[] RunDpapi(byte[] input, bool protect)
+    {
+        var inBlob = new DataBlob
+        {
+            cbData = input.Length,
+            pbData = Marshal.AllocHGlobal(Math.Max(1, input.Length))
+        };
+        var outBlob = new DataBlob();
+        try
+        {
+            if (input.Length > 0)
+            {
+                Marshal.Copy(input, 0, inBlob.pbData, input.Length);
+            }
+
+            bool ok = protect
+                ? CryptProtectData(ref inBlob, null, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, CryptProtectUiForbidden, out outBlob)
+                : CryptUnprotectData(ref inBlob, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, CryptProtectUiForbidden, out outBlob);
+            if (!ok || outBlob.pbData == IntPtr.Zero)
+            {
+                throw new InvalidOperationException($"DPAPI operation failed ({Marshal.GetLastWin32Error()})");
+            }
+
+            byte[] output = new byte[outBlob.cbData];
+            Marshal.Copy(outBlob.pbData, output, 0, outBlob.cbData);
+            return output;
+        }
+        finally
+        {
+            if (inBlob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(inBlob.pbData);
+            if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
         }
     }
 }

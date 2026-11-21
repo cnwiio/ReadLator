@@ -607,17 +607,17 @@ public partial class SettingsViewModel : ObservableObject
         IsBusy = true;
         ConnectionStatus = "กำลังทดสอบการเชื่อมต่อ...";
 
-        var client = new LlmClient(BuildDraftSettings());
+        var draft = BuildDraftSettings();
+        var client = LlmClientFactory?.Invoke(draft) ?? new LlmClient(draft);
 
         try
         {
-            var result = await client.TestConnectionAsync();
+            var result = await client.TestConnectionWithModelsAsync();
             ConnectionStatus = result.Message;
 
             if (result.Success)
             {
-                var models = await client.GetModelsAsync();
-                PopulateAvailableModels(models);
+                PopulateAvailableModels(result.Models);
             }
         }
         catch (Exception ex)
@@ -629,6 +629,8 @@ public partial class SettingsViewModel : ObservableObject
             IsBusy = false;
         }
     }
+
+    internal Func<AppSettings, ILlmClient>? LlmClientFactory { get; set; }
 
     public void CommitTypedModelNames()
     {
