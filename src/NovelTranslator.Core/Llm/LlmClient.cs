@@ -22,6 +22,8 @@ public class LlmClient : ILlmClient
         Timeout = Timeout.InfiniteTimeSpan
     };
 
+    private const int MaxTransientRetries = 3;
+
     private readonly HttpClient _httpClient;
     private readonly AppSettings _settings;
 
@@ -32,6 +34,7 @@ public class LlmClient : ILlmClient
     }
 
     internal HttpClient HttpClientInstance => _httpClient;
+    internal Func<TimeSpan, CancellationToken, Task>? DelayAsync { get; set; }
 
     private static SocketsHttpHandler CreateSharedHandler()
     {
@@ -223,11 +226,7 @@ public class LlmClient : ILlmClient
         var requestBody = BuildRequestPayload(targetModel, messages, temperature);
 
         string json = JsonSerializer.Serialize(requestBody);
-        using var request = CreateRequest(HttpMethod.Post, url);
-        request.Content = new StringContent(json, Encoding.UTF8, "application/json");
-        ApplyHeaders(request);
-
-        using HttpResponseMessage response = await SendChatRequestAsync(request, url, json, cancellationToken);
+        using HttpResponseMessage response = await SendChatWithTransientRetryAsync(url, json, cancellationToken);
 
         if (!response.IsSuccessStatusCode)
         {
@@ -249,7 +248,12 @@ public class LlmClient : ILlmClient
             if (span.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
             {
                 ReadOnlySpan<char> dataSpan = span.Slice(5).Trim();
-                if (dataSpan.Equals("[DONE]", StringComparison.Ordinal)) break;
+                if (dataSpan.Equals("[DONE]", StringComparison.Ordinal))
+                {
+                    // Drain trailing HTTP/1.1 chunked terminator so SocketsHttpHandler returns the socket to the Keep-Alive pool
+                    await DrainToEofQuietlyAsync(reader, cancellationToken);
+                    break;
+                }
 
                 string? chunkText = null;
                 try
@@ -274,6 +278,72 @@ public class LlmClient : ILlmClient
                     yield return chunkText;
                 }
             }
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendChatWithTransientRetryAsync(
+        string url,
+        string json,
+        CancellationToken cancellationToken)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            using var request = CreateRequest(HttpMethod.Post, url);
+            request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+            ApplyHeaders(request);
+
+            HttpResponseMessage response = await SendChatRequestAsync(request, url, json, cancellationToken);
+            if ((response.StatusCode == HttpStatusCode.TooManyRequests || response.StatusCode == HttpStatusCode.ServiceUnavailable)
+                && attempt < MaxTransientRetries)
+            {
+                TimeSpan delay = GetTransientRetryDelay(response, attempt);
+                try { await response.Content.ReadAsStringAsync(cancellationToken); } catch { }
+                response.Dispose();
+
+                var delayFn = DelayAsync ?? Task.Delay;
+                await delayFn(delay, cancellationToken);
+                continue;
+            }
+
+            return response;
+        }
+    }
+
+    private static TimeSpan GetTransientRetryDelay(HttpResponseMessage response, int attempt)
+    {
+        TimeSpan? headerDelay = null;
+        if (response.Headers.RetryAfter?.Delta is TimeSpan delta)
+        {
+            headerDelay = delta;
+        }
+        else if (response.Headers.RetryAfter?.Date is DateTimeOffset retryDate)
+        {
+            headerDelay = retryDate - DateTimeOffset.UtcNow;
+        }
+
+        double seconds = headerDelay.HasValue
+            ? Math.Clamp(headerDelay.Value.TotalSeconds, 1.0, 30.0)
+            : Math.Pow(2, attempt + 1); // 2s, 4s, 8s
+
+        return TimeSpan.FromSeconds(seconds);
+    }
+
+    private static async Task DrainToEofQuietlyAsync(StreamReader reader, CancellationToken cancellationToken)
+    {
+        using var drainCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        drainCts.CancelAfter(100);
+        try
+        {
+            while (await reader.ReadLineAsync(drainCts.Token) != null)
+            {
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Server kept stream open past 100ms; exit without stalling chunk transition
+        }
+        catch (IOException)
+        {
         }
     }
 

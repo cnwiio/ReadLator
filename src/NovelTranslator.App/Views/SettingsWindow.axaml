@@ -234,7 +234,7 @@
                                     <TextBox Grid.Column="2" Text="{Binding FrequencyPenalty}" Height="32" VerticalAlignment="Center" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" />
                                 </Grid>
 
-                                <Grid ColumnDefinitions="*, 88" RowDefinitions="Auto, Auto, Auto" RowSpacing="12">
+                                <Grid ColumnDefinitions="*, 88" RowDefinitions="Auto, Auto, Auto, Auto" RowSpacing="12">
                                     <StackPanel Spacing="2" VerticalAlignment="Center">
                                         <TextBlock Text="Max Tokens ต่อคำขอ" FontSize="13" FontWeight="Medium" />
                                         <TextBlock Text="0 = ไม่จำกัด (ไม่ส่งค่าเข้า JSON)" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" />
@@ -252,6 +252,12 @@
                                         <TextBlock Text="แนะนำ 500–800 คำ เพื่อให้แปลละเอียดครบถ้วน" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" />
                                     </StackPanel>
                                     <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding MaxChunkWords}" Height="32" VerticalAlignment="Center" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" />
+
+                                    <StackPanel Grid.Row="3" Spacing="2" VerticalAlignment="Center">
+                                        <TextBlock Text="จำนวน Chunk ที่แปลพร้อมกัน (Parallel Chunks)" FontSize="13" FontWeight="Medium" />
+                                        <TextBlock Text="1 = แปลเรียงลำดับปกติ (ค่าเริ่มต้น) · แนะนำ 2–4 สำหรับ Cloud API เพื่อแปลเร็วขึ้น (สูงสุด 8)" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding MaxParallelChunks}" Height="32" VerticalAlignment="Center" VerticalContentAlignment="Center" HorizontalContentAlignment="Center" />
                                 </Grid>
                             </StackPanel>
                         </Border>

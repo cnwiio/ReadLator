@@ -494,6 +494,7 @@ public partial class MainViewModel : ObservableObject
         _settings.FrequencyPenalty = fresh.FrequencyPenalty;
         _settings.RequestTimeoutSeconds = fresh.RequestTimeoutSeconds;
         _settings.MaxChunkWords = fresh.MaxChunkWords;
+        _settings.MaxParallelChunks = Math.Clamp(fresh.MaxParallelChunks > 0 ? fresh.MaxParallelChunks : 1, 1, 8);
         _settings.ContextParagraphCount = fresh.ContextParagraphCount;
         _settings.CustomSystemPrompt = fresh.CustomSystemPrompt;
         _settings.CustomPolishSystemPrompt = fresh.CustomPolishSystemPrompt;

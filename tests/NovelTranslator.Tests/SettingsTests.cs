@@ -559,6 +559,31 @@ public class SettingsTests
         Assert.Equal("Ctrl+G", vm.AddToGlossaryKey);
     }
 
+    [Fact]
+    public void SettingsViewModel_MaxParallelChunks_DefaultsClampsAndResets()
+    {
+        var settings = new AppSettings();
+        Assert.Equal(1, settings.MaxParallelChunks);
+
+        var vm = new SettingsViewModel(settings);
+        Assert.Equal(1, vm.MaxParallelChunks);
+
+        vm.MaxParallelChunks = 99;
+        vm.ApplyToSettings();
+        Assert.Equal(8, settings.MaxParallelChunks);
+
+        vm.MaxParallelChunks = 0;
+        vm.ApplyToSettings();
+        Assert.Equal(1, settings.MaxParallelChunks);
+
+        vm.MaxParallelChunks = 4;
+        vm.ApplyToSettings();
+        Assert.Equal(4, settings.MaxParallelChunks);
+
+        vm.ResetAiParameters();
+        Assert.Equal(1, vm.MaxParallelChunks);
+    }
+
     private sealed class StubModelHandler : System.Net.Http.HttpMessageHandler
     {
         private readonly Func<System.Net.Http.HttpRequestMessage, System.Net.Http.HttpResponseMessage> _handler;

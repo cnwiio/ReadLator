@@ -134,6 +134,7 @@ public class AppSettings
     public string ModelName { get; set; } = string.Empty;
     public float Temperature { get; set; } = 0.3f;
     public int MaxChunkWords { get; set; } = 600;
+    public int MaxParallelChunks { get; set; } = 1; // 1 = sequential, 2..8 = parallel chunks
     public int ContextParagraphCount { get; set; } = 2;
     public string CustomSystemPrompt { get; set; } = string.Empty;
     public string CustomPolishSystemPrompt { get; set; } = string.Empty;
