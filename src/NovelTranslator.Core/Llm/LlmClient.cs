@@ -8,6 +8,7 @@ using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using NovelTranslator.Core.Settings;
@@ -16,6 +17,16 @@ namespace NovelTranslator.Core.Llm;
 
 public class LlmClient : ILlmClient
 {
+    internal static bool IsLengthTruncationException(InvalidOperationException ex)
+        => string.Equals(ex.Data["FinishReason"] as string, "length", StringComparison.OrdinalIgnoreCase);
+
+    private static InvalidOperationException CreateLengthTruncationException(string url)
+    {
+        var ex = new InvalidOperationException(
+            $"คำแปลถูกตัดจบกลางคันเนื่องจากถึงขีดจำกัดความยาว (finish_reason: length) กรุณาเพิ่มค่า Max Tokens หรือลดขนาด Chunk ในหน้าตั้งค่า\n\n[Debug Info]\nEndpoint: {url}");
+        ex.Data["FinishReason"] = "length";
+        return ex;
+    }
     private static readonly SocketsHttpHandler SharedHandler = CreateSharedHandler();
     private static readonly HttpClient SharedHttpClient = new(SharedHandler, disposeHandler: false)
     {
@@ -141,6 +152,10 @@ public class LlmClient : ILlmClient
         }
     }
 
+    private static readonly Regex VersionedEndpointSuffixRegex = new(
+        @"/(?:v\d+(?:beta\d*)?|openai)(?:/openai|/v\d+(?:beta\d*)?)?$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     internal string BuildEndpointUrl(string suffix)
     {
         string baseUrl = (_settings.BaseUrl ?? string.Empty).Trim().TrimEnd('/');
@@ -148,7 +163,17 @@ public class LlmClient : ILlmClient
         {
             throw new InvalidOperationException("กรุณาระบุ Base URL ของผู้ให้บริการ AI ในหน้าตั้งค่าก่อนใช้งาน");
         }
-        if (baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+
+        if (baseUrl.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+        {
+            baseUrl = baseUrl.Substring(0, baseUrl.Length - "/chat/completions".Length).TrimEnd('/');
+        }
+        else if (baseUrl.EndsWith("/models", StringComparison.OrdinalIgnoreCase))
+        {
+            baseUrl = baseUrl.Substring(0, baseUrl.Length - "/models".Length).TrimEnd('/');
+        }
+
+        if (VersionedEndpointSuffixRegex.IsMatch(baseUrl))
         {
             return $"{baseUrl}{suffix}";
         }
@@ -226,94 +251,203 @@ public class LlmClient : ILlmClient
         string url = GetCompletionsUrl();
         var requestBody = BuildRequestPayload(targetModel, messages, temperature);
 
-        string json = JsonSerializer.Serialize(requestBody);
-        using HttpResponseMessage response = await SendChatWithTransientRetryAsync(url, json, cancellationToken);
-
-        if (!response.IsSuccessStatusCode)
+        for (int streamAttempt = 0; ; streamAttempt++)
         {
-            string errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
-            throw new Exception($"AI Server ตอบกลับสถานะข้อผิดพลาด {(int)response.StatusCode}: {errorBody}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{json}");
-        }
+            var sendResult = await SendChatWithTransientRetryAsync(url, requestBody, cancellationToken);
+            using HttpResponseMessage response = sendResult.Response;
+            string currentJson = sendResult.SerializedJson;
 
-        using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-        TimeSpan streamIdleTimeout = StreamReadTimeoutOverride ?? GetRequestTimeout();
-
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            string? line = await ReadLineWithIdleTimeoutAsync(reader, streamIdleTimeout, url, json, cancellationToken);
-            if (line == null) break;
-            if (string.IsNullOrWhiteSpace(line)) continue;
-
-            ReadOnlySpan<char> span = line.AsSpan().Trim();
-            if (span.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            string? mediaType = response.Content.Headers.ContentType?.MediaType;
+            if (string.Equals(mediaType, "application/json", StringComparison.OrdinalIgnoreCase))
             {
-                ReadOnlySpan<char> dataSpan = span.Slice(5).Trim();
-                if (dataSpan.Equals("[DONE]", StringComparison.Ordinal))
+                string fullJson = await response.Content.ReadAsStringAsync(cancellationToken);
+                var parsedNonStream = ParseNonStreamingChatJson(fullJson, url, currentJson);
+                if (!string.IsNullOrEmpty(parsedNonStream.Text))
                 {
-                    // Drain trailing HTTP/1.1 chunked terminator so SocketsHttpHandler returns the socket to the Keep-Alive pool
-                    await DrainToEofQuietlyAsync(reader, cancellationToken);
-                    break;
+                    yield return parsedNonStream.Text;
                 }
+                if (parsedNonStream.TruncatedByLength)
+                {
+                    throw CreateLengthTruncationException(url);
+                }
+                yield break;
+            }
 
-                JsonDocument? doc = null;
-                try
-                {
-                    doc = JsonDocument.Parse(dataSpan.ToString());
-                }
-                catch (JsonException)
-                {
-                    // ข้ามบรรทัด JSON ที่ผิดรูปแบบ
-                    continue;
-                }
+            bool shouldRetryStream = false;
+            bool yieldedAny = false;
 
-                string? chunkText = null;
-                bool truncatedByLength = false;
-                using (doc)
+            using (var stream = await response.Content.ReadAsStreamAsync(cancellationToken))
+            using (var reader = new StreamReader(stream, Encoding.UTF8))
+            {
+                TimeSpan streamIdleTimeout = StreamReadTimeoutOverride ?? GetRequestTimeout();
+
+                while (true)
                 {
-                    if (doc.RootElement.TryGetProperty("error", out var errorProp))
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    string? line = null;
+                    bool retryThisRead = false;
+                    try
                     {
-                        string errMsg = errorProp.ValueKind == JsonValueKind.Object &&
-                                        errorProp.TryGetProperty("message", out var msgProp)
-                            ? (msgProp.GetString() ?? errorProp.ToString())
-                            : errorProp.ToString();
-                        throw new Exception($"AI Server ส่งข้อผิดพลาดระหว่างสตรีม: {errMsg}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{json}");
+                        line = await ReadLineWithIdleTimeoutAsync(reader, streamIdleTimeout, url, currentJson, cancellationToken);
+                    }
+                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested
+                        && !yieldedAny
+                        && streamAttempt < MaxTransientRetries
+                        && IsRetryableStreamReadFailure(ex))
+                    {
+                        retryThisRead = true;
                     }
 
-                    if (doc.RootElement.TryGetProperty("choices", out var choices) &&
-                        choices.ValueKind == JsonValueKind.Array &&
-                        choices.GetArrayLength() > 0)
+                    if (retryThisRead)
                     {
-                        var firstChoice = choices[0];
-                        if (firstChoice.TryGetProperty("delta", out var delta) &&
-                            delta.ValueKind == JsonValueKind.Object &&
-                            delta.TryGetProperty("content", out var contentProp) &&
-                            contentProp.ValueKind == JsonValueKind.String)
+                        shouldRetryStream = true;
+                        break;
+                    }
+
+                    if (line == null) break;
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+
+                    ReadOnlySpan<char> span = line.AsSpan().Trim();
+                    if (span.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ReadOnlySpan<char> dataSpan = span.Slice(5).Trim();
+                        if (dataSpan.Equals("[DONE]", StringComparison.Ordinal))
                         {
-                            chunkText = contentProp.GetString();
+                            // Drain trailing HTTP/1.1 chunked terminator so SocketsHttpHandler returns the socket to the Keep-Alive pool
+                            await DrainToEofQuietlyAsync(reader, cancellationToken);
+                            break;
                         }
 
-                        if (firstChoice.TryGetProperty("finish_reason", out var frProp) &&
-                            frProp.ValueKind == JsonValueKind.String &&
-                            string.Equals(frProp.GetString(), "length", StringComparison.OrdinalIgnoreCase))
+                        JsonDocument? doc = null;
+                        try
                         {
-                            truncatedByLength = true;
+                            doc = JsonDocument.Parse(dataSpan.ToString());
+                        }
+                        catch (JsonException)
+                        {
+                            // ข้ามบรรทัด JSON ที่ผิดรูปแบบ
+                            continue;
+                        }
+
+                        string? chunkText = null;
+                        bool truncatedByLength = false;
+                        using (doc)
+                        {
+                            ThrowIfJsonError(doc.RootElement, url, currentJson);
+
+                            if (doc.RootElement.TryGetProperty("choices", out var choices) &&
+                                choices.ValueKind == JsonValueKind.Array &&
+                                choices.GetArrayLength() > 0)
+                            {
+                                var firstChoice = choices[0];
+                                if (firstChoice.TryGetProperty("delta", out var delta) &&
+                                    delta.ValueKind == JsonValueKind.Object)
+                                {
+                                    // Reasoning chunks (reasoning_content/reasoning) keep the stream alive without polluting translated output.
+                                    if (delta.TryGetProperty("content", out var contentProp) &&
+                                        contentProp.ValueKind == JsonValueKind.String)
+                                    {
+                                        chunkText = contentProp.GetString();
+                                    }
+                                }
+                                else if (firstChoice.TryGetProperty("message", out var msg) &&
+                                         msg.ValueKind == JsonValueKind.Object &&
+                                         msg.TryGetProperty("content", out var msgContentProp) &&
+                                         msgContentProp.ValueKind == JsonValueKind.String)
+                                {
+                                    chunkText = msgContentProp.GetString();
+                                }
+
+                                if (firstChoice.TryGetProperty("finish_reason", out var frProp) &&
+                                    frProp.ValueKind == JsonValueKind.String &&
+                                    string.Equals(frProp.GetString(), "length", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    truncatedByLength = true;
+                                }
+                            }
+                        }
+
+                        if (!string.IsNullOrEmpty(chunkText))
+                        {
+                            yieldedAny = true;
+                            yield return chunkText;
+                        }
+
+                        if (truncatedByLength)
+                        {
+                            throw CreateLengthTruncationException(url);
                         }
                     }
-                }
-
-                if (!string.IsNullOrEmpty(chunkText))
-                {
-                    yield return chunkText;
-                }
-
-                if (truncatedByLength)
-                {
-                    throw new InvalidOperationException($"คำแปลถูกตัดจบกลางคันเนื่องจากถึงขีดจำกัดความยาว (finish_reason: length) กรุณาเพิ่มค่า Max Tokens หรือลดขนาด Chunk ในหน้าตั้งค่า\n\n[Debug Info]\nEndpoint: {url}");
                 }
             }
+
+            if (shouldRetryStream)
+            {
+                var delayFn = DelayAsync ?? Task.Delay;
+                await delayFn(TimeSpan.FromSeconds(Math.Pow(2, streamAttempt + 1)), cancellationToken);
+                continue;
+            }
+
+            yield break;
         }
+    }
+
+    private static bool IsRetryableStreamReadFailure(Exception ex)
+        => ex is IOException
+            || ex is HttpRequestException
+            || ex is TimeoutException
+            || ex.Message.Contains("Stream Timeout", StringComparison.Ordinal);
+
+    private static void ThrowIfJsonError(JsonElement root, string url, string json)
+    {
+        if (!root.TryGetProperty("error", out var errorProp)) return;
+
+        string errMsg = errorProp.ValueKind == JsonValueKind.Object &&
+                        errorProp.TryGetProperty("message", out var msgProp)
+            ? (msgProp.GetString() ?? errorProp.ToString())
+            : errorProp.ToString();
+        throw new Exception($"AI Server ส่งข้อผิดพลาดระหว่างสตรีม: {errMsg}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{json}");
+    }
+
+    private static (string? Text, bool TruncatedByLength) ParseNonStreamingChatJson(string fullJson, string url, string requestJson)
+    {
+        if (string.IsNullOrWhiteSpace(fullJson)) return (null, false);
+
+        using var doc = JsonDocument.Parse(fullJson);
+        ThrowIfJsonError(doc.RootElement, url, requestJson);
+
+        string? text = null;
+        bool truncated = false;
+        if (doc.RootElement.TryGetProperty("choices", out var choices) &&
+            choices.ValueKind == JsonValueKind.Array &&
+            choices.GetArrayLength() > 0)
+        {
+            var firstChoice = choices[0];
+            if (firstChoice.TryGetProperty("message", out var msg) &&
+                msg.ValueKind == JsonValueKind.Object &&
+                msg.TryGetProperty("content", out var contentProp) &&
+                contentProp.ValueKind == JsonValueKind.String)
+            {
+                text = contentProp.GetString();
+            }
+            else if (firstChoice.TryGetProperty("delta", out var delta) &&
+                     delta.ValueKind == JsonValueKind.Object &&
+                     delta.TryGetProperty("content", out var deltaContentProp) &&
+                     deltaContentProp.ValueKind == JsonValueKind.String)
+            {
+                text = deltaContentProp.GetString();
+            }
+
+            if (firstChoice.TryGetProperty("finish_reason", out var frProp) &&
+                frProp.ValueKind == JsonValueKind.String &&
+                string.Equals(frProp.GetString(), "length", StringComparison.OrdinalIgnoreCase))
+            {
+                truncated = true;
+            }
+        }
+
+        return (text, truncated);
     }
 
     private static async Task<string?> ReadLineWithIdleTimeoutAsync(
@@ -347,30 +481,106 @@ public class LlmClient : ILlmClient
         _ => false
     };
 
-    private async Task<HttpResponseMessage> SendChatWithTransientRetryAsync(
+    private static bool IsLocalConnectionRefused(string url, HttpRequestException ex)
+    {
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.IsLoopback)
+        {
+            if (ex.InnerException is SocketException se && se.SocketErrorCode == SocketError.ConnectionRefused)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private async Task<(HttpResponseMessage Response, string SerializedJson)> SendChatWithTransientRetryAsync(
         string url,
-        string json,
+        Dictionary<string, object> payload,
         CancellationToken cancellationToken)
     {
-        for (int attempt = 0; ; attempt++)
+        bool adaptedMaxTokens = false;
+        bool adaptedTemperature = false;
+
+        for (int attempt = 0; ; )
         {
+            string json = JsonSerializer.Serialize(payload);
             using var request = CreateRequest(HttpMethod.Post, url);
             request.Content = new StringContent(json, Encoding.UTF8, "application/json");
             ApplyHeaders(request);
 
-            HttpResponseMessage response = await SendChatRequestAsync(request, url, json, cancellationToken);
+            HttpResponseMessage response;
+            try
+            {
+                response = await SendChatRequestAsync(request, url, json, cancellationToken);
+            }
+            catch (Exception ex) when (ex.InnerException is HttpRequestException hre
+                && !IsLocalConnectionRefused(url, hre)
+                && attempt < MaxTransientRetries)
+            {
+                attempt++;
+                var delayFn = DelayAsync ?? Task.Delay;
+                await delayFn(TimeSpan.FromSeconds(Math.Pow(2, attempt)), cancellationToken);
+                continue;
+            }
+
             if (IsTransientStatusCode(response.StatusCode) && attempt < MaxTransientRetries)
             {
                 TimeSpan delay = GetTransientRetryDelay(response, attempt);
                 try { await response.Content.ReadAsStringAsync(cancellationToken); } catch { }
                 response.Dispose();
 
+                attempt++;
                 var delayFn = DelayAsync ?? Task.Delay;
                 await delayFn(delay, cancellationToken);
                 continue;
             }
 
-            return response;
+            if (response.StatusCode == HttpStatusCode.BadRequest)
+            {
+                string errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+                bool adapted = false;
+
+                if (!adaptedMaxTokens
+                    && (errorBody.Contains("max_completion_tokens", StringComparison.OrdinalIgnoreCase)
+                        || (errorBody.Contains("max_tokens", StringComparison.OrdinalIgnoreCase)
+                            && errorBody.Contains("unsupported", StringComparison.OrdinalIgnoreCase)))
+                    && payload.Remove("max_tokens", out var maxTokValue))
+                {
+                    payload["max_completion_tokens"] = maxTokValue;
+                    adaptedMaxTokens = true;
+                    adapted = true;
+                }
+
+                if (!adaptedTemperature
+                    && errorBody.Contains("temperature", StringComparison.OrdinalIgnoreCase)
+                    && (errorBody.Contains("unsupported", StringComparison.OrdinalIgnoreCase)
+                        || errorBody.Contains("not support", StringComparison.OrdinalIgnoreCase)
+                        || errorBody.Contains("default", StringComparison.OrdinalIgnoreCase))
+                    && payload.Remove("temperature"))
+                {
+                    adaptedTemperature = true;
+                    adapted = true;
+                }
+
+                if (adapted)
+                {
+                    response.Dispose();
+                    continue;
+                }
+
+                response.Dispose();
+                throw new Exception($"AI Server ตอบกลับสถานะข้อผิดพลาด {(int)response.StatusCode}: {errorBody}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{json}");
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                string errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+                int status = (int)response.StatusCode;
+                response.Dispose();
+                throw new Exception($"AI Server ตอบกลับสถานะข้อผิดพลาด {status}: {errorBody}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{json}");
+            }
+
+            return (response, json);
         }
     }
 

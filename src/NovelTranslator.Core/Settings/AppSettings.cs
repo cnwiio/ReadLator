@@ -167,6 +167,25 @@ public class AppSettings
     public long? LastSelectedChapterId { get; set; }
     public bool HasCompletedFirstRun { get; set; } = false;
 
+    public AppSettings Clone()
+    {
+        var copy = (AppSettings)MemberwiseClone();
+        copy.Shortkeys = new ShortkeysSettings
+        {
+            TranslateKey = Shortkeys.TranslateKey,
+            TranslateAllKey = Shortkeys.TranslateAllKey,
+            SearchReplaceKey = Shortkeys.SearchReplaceKey,
+            SaveKey = Shortkeys.SaveKey,
+            FullScreenKey = Shortkeys.FullScreenKey,
+            FocusModeKey = Shortkeys.FocusModeKey,
+            PrevChapterKey = Shortkeys.PrevChapterKey,
+            NextChapterKey = Shortkeys.NextChapterKey,
+            ToggleSidebarKey = Shortkeys.ToggleSidebarKey,
+            AddToGlossaryKey = Shortkeys.AddToGlossaryKey
+        };
+        return copy;
+    }
+
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private static readonly object FileLock = new();
 

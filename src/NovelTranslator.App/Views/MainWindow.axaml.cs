@@ -67,11 +67,11 @@ public partial class MainWindow : Window
 
     protected override async void OnClosing(WindowClosingEventArgs e)
     {
-        if (!_isClosingAfterFlush && ViewModel is { HasPendingAutoSave: true })
+        if (!_isClosingAfterFlush && ViewModel is { HasPendingCloseWork: true })
         {
             e.Cancel = true;
             _isClosingAfterFlush = true;
-            await ViewModel.FlushPendingSaveAsync();
+            await ViewModel.PrepareForCloseAsync();
             Close();
             return;
         }

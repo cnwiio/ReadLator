@@ -36,8 +36,16 @@ public partial class MainViewModel : ObservableObject
     private readonly object _translatingChaptersLock = new();
     private bool _isBatchSwitchingChapter;
     private bool _userNavigatedDuringBatch;
+    private bool _isRevertingStorySelection;
+    private Task? _activeTranslationTask;
     internal Func<AppSettings, ILlmClient>? LlmClientFactory { get; set; }
     internal Task? LastBackgroundGlossaryTask { get; private set; }
+
+    public bool HasPendingCloseWork =>
+        HasPendingAutoSave ||
+        IsTranslating ||
+        _backgroundGlossaryCts != null ||
+        _activeTranslationTask is { IsCompleted: false };
 
     private bool IsChapterTranslating(Chapter? chapter)
     {
@@ -59,7 +67,11 @@ public partial class MainViewModel : ObservableObject
         lock (_translatingChaptersLock) _translatingChapters.Clear();
     }
 
-    private ILlmClient CreateLlmClient() => LlmClientFactory?.Invoke(_settings) ?? new LlmClient(_settings);
+    private ILlmClient CreateLlmClient(AppSettings? settingsOverride = null)
+    {
+        var effective = settingsOverride ?? _settings;
+        return LlmClientFactory?.Invoke(effective) ?? new LlmClient(effective);
+    }
 
     private void PrewarmLlmConnection()
     {
@@ -495,6 +507,18 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
+    public async Task PrepareForCloseAsync()
+    {
+        try { _translationCts?.Cancel(); } catch { }
+        CancelBackgroundGlossaryScan();
+        var activeTask = _activeTranslationTask;
+        if (activeTask != null && !activeTask.IsCompleted)
+        {
+            try { await Task.WhenAny(activeTask, Task.Delay(3000)); } catch { }
+        }
+        await FlushPendingSaveAsync();
+    }
+
     private static NovelDatabase CreateInitializedDatabase()
     {
         var db = new NovelDatabase();
@@ -746,8 +770,26 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    async partial void OnSelectedStoryChanged(Story? value)
+    async partial void OnSelectedStoryChanged(Story? oldValue, Story? newValue)
     {
+        if (!_isRevertingStorySelection && IsTranslating && oldValue != null && !ReferenceEquals(oldValue, newValue))
+        {
+            _isRevertingStorySelection = true;
+            try
+            {
+                SelectedStory = oldValue;
+                SaveStatusText = "กรุณาหยุดการแปลก่อนสลับเรื่อง";
+            }
+            finally
+            {
+                _isRevertingStorySelection = false;
+            }
+            return;
+        }
+        if (_isRevertingStorySelection) return;
+
+        Story? value = newValue;
+        CancelBackgroundGlossaryScan();
         Chapters.Clear();
         FilteredChapters.Clear();
         SelectedChapter = null;
@@ -766,6 +808,13 @@ public partial class MainViewModel : ObservableObject
             var chapters = await _repository.GetChaptersByStoryAsync(value.Id);
             foreach (var c in chapters)
             {
+                if (!IsTranslating && c.Status == ChapterStatus.Translating)
+                {
+                    c.Status = string.IsNullOrWhiteSpace(c.TranslatedText)
+                        ? ChapterStatus.NotTranslated
+                        : ChapterStatus.Edited;
+                    await _repository.UpdateChapterAsync(c);
+                }
                 Chapters.Add(c);
             }
 
@@ -1090,6 +1139,23 @@ public partial class MainViewModel : ObservableObject
 
     private async Task TranslateBatchChaptersAsync(List<Chapter> targets, bool forceRetranslate)
     {
+        var task = TranslateBatchChaptersCoreAsync(targets, forceRetranslate);
+        _activeTranslationTask = task;
+        try
+        {
+            await task;
+        }
+        finally
+        {
+            if (ReferenceEquals(_activeTranslationTask, task))
+            {
+                _activeTranslationTask = null;
+            }
+        }
+    }
+
+    private async Task TranslateBatchChaptersCoreAsync(List<Chapter> targets, bool forceRetranslate)
+    {
         if (IsTranslating || SelectedStory == null) return;
 
         if (SelectedChapter != null && targets.Contains(SelectedChapter) && !string.IsNullOrWhiteSpace(OriginalText))
@@ -1103,6 +1169,7 @@ public partial class MainViewModel : ObservableObject
         _autoSaveTimer.Stop();
         CancelBackgroundGlossaryScan();
         var story = SelectedStory;
+        var runSettings = _settings.Clone();
 
         IsTranslating = true;
         HasError = false;
@@ -1114,7 +1181,7 @@ public partial class MainViewModel : ObservableObject
         _translationCts = new CancellationTokenSource();
 
         bool isMulti = validTargets.Count > 1;
-        int effectiveParallel = Math.Clamp(_settings.MaxParallelChapters > 0 ? _settings.MaxParallelChapters : 1, 1, 8);
+        int effectiveParallel = Math.Clamp(runSettings.MaxParallelChapters > 0 ? runSettings.MaxParallelChapters : 1, 1, 8);
         int translatedCount = 0;
         int skippedCount = 0;
 
@@ -1166,6 +1233,7 @@ public partial class MainViewModel : ObservableObject
                         chapter,
                         forceRetranslate,
                         batchPrefix,
+                        runSettings,
                         parallelBatch,
                         semaphore,
                         failFastCts,
@@ -1203,7 +1271,8 @@ public partial class MainViewModel : ObservableObject
                         forceRetranslate,
                         batchPrefix,
                         runAutoGlossaryInBackground: !isMulti,
-                        _translationCts.Token);
+                        _translationCts.Token,
+                        runSettings: runSettings);
                     MarkChapterTranslating(chapter, false);
 
                     if (outcome.WasCanceled || outcome.HadError)
@@ -1260,6 +1329,7 @@ public partial class MainViewModel : ObservableObject
         Chapter chapter,
         bool forceRetranslate,
         string batchPrefix,
+        AppSettings runSettings,
         ParallelBatchContext parallelBatch,
         SemaphoreSlim semaphore,
         CancellationTokenSource failFastCts,
@@ -1276,7 +1346,8 @@ public partial class MainViewModel : ObservableObject
                 batchPrefix,
                 runAutoGlossaryInBackground: false,
                 failFastCts.Token,
-                parallelBatch);
+                parallelBatch,
+                runSettings);
 
             if (outcome.HadError)
             {
@@ -1354,7 +1425,7 @@ public partial class MainViewModel : ObservableObject
         _backgroundGlossaryCts = null;
     }
 
-    private void StartBackgroundGlossaryScan(Story story, Chapter chapter)
+    private void StartBackgroundGlossaryScan(Story story, Chapter chapter, AppSettings runSettings)
     {
         CancelBackgroundGlossaryScan();
         var bgCts = new CancellationTokenSource();
@@ -1372,14 +1443,14 @@ public partial class MainViewModel : ObservableObject
             Status = chapter.Status
         };
 
-        LastBackgroundGlossaryTask = RunBackgroundGlossaryScanAsync(story, snapshot, bgCts);
+        LastBackgroundGlossaryTask = RunBackgroundGlossaryScanAsync(story, snapshot, runSettings, bgCts);
     }
 
-    private async Task RunBackgroundGlossaryScanAsync(Story story, Chapter snapshot, CancellationTokenSource bgCts)
+    private async Task RunBackgroundGlossaryScanAsync(Story story, Chapter snapshot, AppSettings runSettings, CancellationTokenSource bgCts)
     {
         try
         {
-            var addedTerms = await AutoExtractAndSaveGlossaryAsync(story, snapshot, bgCts.Token);
+            var addedTerms = await AutoExtractAndSaveGlossaryAsync(story, snapshot, bgCts.Token, settingsOverride: runSettings);
             if (!bgCts.IsCancellationRequested && !IsTranslating && addedTerms.Count > 0)
             {
                 ProgressText = $"แปลเสร็จสิ้น · เพิ่มชื่อเฉพาะเข้า Glossary {addedTerms.Count} คำ";
@@ -1406,8 +1477,10 @@ public partial class MainViewModel : ObservableObject
         string batchPrefix,
         bool runAutoGlossaryInBackground,
         CancellationToken ct,
-        ParallelBatchContext? parallelBatch = null)
+        ParallelBatchContext? parallelBatch = null,
+        AppSettings? runSettings = null)
     {
+        var effectiveSettings = runSettings ?? _settings.Clone();
         if (ReferenceEquals(SelectedChapter, chapter) && !string.IsNullOrWhiteSpace(OriginalText))
         {
             chapter.OriginalText = OriginalText;
@@ -1433,8 +1506,8 @@ public partial class MainViewModel : ObservableObject
             StartFakeProgressTimer(0, 100.0);
         }
 
-        var llmClient = CreateLlmClient();
-        var pipeline = new TranslationPipeline(_repository, llmClient, _settings);
+        var llmClient = CreateLlmClient(effectiveSettings);
+        var pipeline = new TranslationPipeline(_repository, llmClient, effectiveSettings);
 
         int lastReportedChunk = 0;
         bool isPipelineActive = true;
@@ -1534,14 +1607,14 @@ public partial class MainViewModel : ObservableObject
             }
 
             if (anyChunkTranslated &&
-                _settings.EnableAutoGlossaryScan &&
+                effectiveSettings.EnableAutoGlossaryScan &&
                 chapter.Status == ChapterStatus.Translated &&
                 !ct.IsCancellationRequested)
             {
                 if (runAutoGlossaryInBackground)
                 {
                     ProgressText = $"{batchPrefix}แปลเสร็จสิ้น";
-                    StartBackgroundGlossaryScan(story, chapter);
+                    StartBackgroundGlossaryScan(story, chapter, effectiveSettings);
                 }
                 else
                 {
@@ -1551,7 +1624,7 @@ public partial class MainViewModel : ObservableObject
                     }
                     try
                     {
-                        var addedTerms = await AutoExtractAndSaveGlossaryAsync(story, chapter, ct);
+                        var addedTerms = await AutoExtractAndSaveGlossaryAsync(story, chapter, ct, settingsOverride: effectiveSettings);
                         if (parallelBatch == null)
                         {
                             ProgressText = addedTerms.Count > 0
@@ -1642,6 +1715,7 @@ public partial class MainViewModel : ObservableObject
     public void StopTranslation()
     {
         _translationCts?.Cancel();
+        CancelBackgroundGlossaryScan();
         _webImportCts?.Cancel();
     }
 
@@ -1685,8 +1759,9 @@ public partial class MainViewModel : ObservableObject
 
         IsTranslating = true;
         ProgressText = $"กำลังแปลใหม่เฉพาะย่อหน้าที่ {pair.Index}...";
-        var llmClient = CreateLlmClient();
-        var pipeline = new TranslationPipeline(_repository, llmClient, _settings);
+        var runSettings = _settings.Clone();
+        var llmClient = CreateLlmClient(runSettings);
+        var pipeline = new TranslationPipeline(_repository, llmClient, runSettings);
 
         var prevPair = pair.Index > 1 && pair.Index - 2 < Editor.ParagraphPairs.Count
             ? Editor.ParagraphPairs[pair.Index - 2]
@@ -1756,11 +1831,17 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     public async Task DeleteStoryAsync()
     {
+        if (IsTranslating)
+        {
+            SaveStatusText = "กรุณาหยุดการแปลก่อนลบเรื่อง";
+            return;
+        }
         if (SelectedStory == null || RequestConfirmDialog == null) return;
         bool ok = await RequestConfirmDialog($"คุณแน่ใจหรือไม่ว่าต้องการลบเรื่อง \"{SelectedStory.Title}\" รวมทั้งทุกตอนในเรื่องนี้?");
         if (!ok) return;
 
         _autoSaveTimer.Stop();
+        CancelBackgroundGlossaryScan();
         IsStoryDetailsExpanded = false;
         _lastDeletedChapters.Clear();
         OnPropertyChanged(nameof(CanUndoDeleteChapter));
@@ -1787,8 +1868,8 @@ public partial class MainViewModel : ObservableObject
     {
         if (SelectedStory == null) return;
 
-        // บันทึกตอนปัจจุบันก่อนถ้ามี
-        if (SelectedChapter != null)
+        // บันทึกตอนปัจจุบันก่อนถ้ามี (ข้ามตอนที่กำลังแปลอยู่)
+        if (SelectedChapter != null && !IsChapterTranslating(SelectedChapter))
         {
             await SaveCurrentChapterInternalAsync(isAutoSave: false);
         }
@@ -1973,6 +2054,11 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     public async Task DeleteChapterAsync()
     {
+        if (IsTranslating)
+        {
+            SaveStatusText = "กรุณาหยุดการแปลก่อนลบตอน";
+            return;
+        }
         if (RequestConfirmDialog == null) return;
 
         var checkedChapters = FilteredChapters.Where(c => c.IsSelected).ToList();
@@ -2030,6 +2116,11 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     public async Task UndoDeleteChapterAsync()
     {
+        if (IsTranslating)
+        {
+            SaveStatusText = "กรุณาหยุดการแปลก่อนกู้คืนตอน";
+            return;
+        }
         if (_lastDeletedChapters.Count == 0 || SelectedStory == null) return;
 
         var toRestore = _lastDeletedChapters
@@ -2063,6 +2154,7 @@ public partial class MainViewModel : ObservableObject
 
     public async Task ReorderChaptersAsync(IList<Chapter> movingChapters, Chapter targetChapter, bool dropAfter)
     {
+        if (IsTranslating) return;
         if (movingChapters == null || movingChapters.Count == 0 || targetChapter == null) return;
         if (movingChapters.Contains(targetChapter)) return;
 
@@ -2163,7 +2255,7 @@ public partial class MainViewModel : ObservableObject
 
     private async Task SaveCurrentChapterInternalAsync(bool isAutoSave)
     {
-        if (SelectedChapter == null) return;
+        if (SelectedChapter == null || IsChapterTranslating(SelectedChapter)) return;
 
         SelectedChapter.OriginalText = OriginalText;
         SelectedChapter.TranslatedText = TranslatedText;
@@ -2661,15 +2753,17 @@ public partial class MainViewModel : ObservableObject
         Story story,
         Chapter chapter,
         CancellationToken cancellationToken = default,
-        ILlmClient? llmClientOverride = null)
+        ILlmClient? llmClientOverride = null,
+        AppSettings? settingsOverride = null)
     {
         if (string.IsNullOrWhiteSpace(chapter.OriginalText) || string.IsNullOrWhiteSpace(chapter.TranslatedText))
         {
             return Array.Empty<GlossaryEntry>();
         }
 
-        ILlmClient llm = llmClientOverride ?? CreateLlmClient();
-        var extractor = new GlossaryExtractor(llm, _settings);
+        var effectiveSettings = settingsOverride ?? _settings;
+        ILlmClient llm = llmClientOverride ?? CreateLlmClient(effectiveSettings);
+        var extractor = new GlossaryExtractor(llm, effectiveSettings);
 
         var existingGlossary = await _repository.GetGlossaryByStoryAsync(story.Id);
         var extracted = await extractor.ExtractNewTermsAsync(
@@ -2692,21 +2786,26 @@ public partial class MainViewModel : ObservableObject
             Notes = t.Notes.Trim()
         }).ToList();
 
-        await _repository.BulkInsertGlossaryEntriesAsync(entries);
+        var inserted = await _repository.BulkInsertUniqueGlossaryEntriesAsync(entries);
+        if (inserted.Count == 0)
+        {
+            return Array.Empty<GlossaryEntry>();
+        }
+
         if (ReferenceEquals(SelectedStory, story))
         {
             await Editor.RefreshActiveGlossaryAsync(story.Id, OriginalText);
         }
 
-        string preview = string.Join(", ", entries.Take(4).Select(e => $"{e.SourceTerm} → {e.TargetTerm}"));
-        if (entries.Count > 4)
+        string preview = string.Join(", ", inserted.Take(4).Select(e => $"{e.SourceTerm} → {e.TargetTerm}"));
+        if (inserted.Count > 4)
         {
-            preview += $" และอีก {entries.Count - 4} คำ";
+            preview += $" และอีก {inserted.Count - 4} คำ";
         }
-        AutoGlossaryNotificationText = $"เพิ่มชื่อเฉพาะเข้า Glossary อัตโนมัติ {entries.Count} คำ: {preview}";
+        AutoGlossaryNotificationText = $"เพิ่มชื่อเฉพาะเข้า Glossary อัตโนมัติ {inserted.Count} คำ: {preview}";
         HasAutoGlossaryNotification = true;
 
-        return entries;
+        return inserted;
     }
 
     [RelayCommand]
@@ -2724,6 +2823,8 @@ public partial class MainViewModel : ObservableObject
             return;
         }
 
+        CancelBackgroundGlossaryScan();
+        var runSettings = _settings.Clone();
         SelectedChapter.OriginalText = OriginalText;
         SelectedChapter.TranslatedText = TranslatedText;
 
@@ -2740,7 +2841,7 @@ public partial class MainViewModel : ObservableObject
 
         try
         {
-            var added = await AutoExtractAndSaveGlossaryAsync(SelectedStory, SelectedChapter, ct);
+            var added = await AutoExtractAndSaveGlossaryAsync(SelectedStory, SelectedChapter, ct, settingsOverride: runSettings);
             if (added.Count == 0)
             {
                 ProgressText = "ไม่พบชื่อเฉพาะใหม่ในตอนนี้";
@@ -2838,6 +2939,11 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     public async Task RestoreDatabaseAsync()
     {
+        if (IsTranslating)
+        {
+            SaveStatusText = "กรุณาหยุดการแปลก่อนกู้คืนฐานข้อมูล";
+            return;
+        }
         if (RequestOpenFilesDialog == null || RequestConfirmDialog == null) return;
         var files = await RequestOpenFilesDialog("เลือกไฟล์ .db เพื่อกู้คืนฐานข้อมูล");
         if (files == null || files.Length == 0) return;
@@ -2846,6 +2952,7 @@ public partial class MainViewModel : ObservableObject
         if (!ok) return;
 
         _autoSaveTimer.Stop();
+        CancelBackgroundGlossaryScan();
         _database.RestoreFrom(files[0]);
         await LoadInitialDataAsync();
         SaveStatusText = "กู้คืนฐานข้อมูลแล้ว";

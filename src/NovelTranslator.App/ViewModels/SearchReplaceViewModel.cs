@@ -135,7 +135,7 @@ public partial class SearchReplaceViewModel : ObservableObject
                     RegexOptions.IgnoreCase);
 
                 chap.Status = ChapterStatus.Edited;
-                await _repository.UpdateChapterAsync(chap);
+                await _repository.ReplaceTranslatedTextInChapterAndChunksAsync(chap, SearchText, ReplaceText ?? string.Empty);
                 replacedCount++;
             }
         }

@@ -144,123 +144,24 @@ public class TranslationPipeline
                     nextSourceContext = GetFirstParagraphs(chunks[i + 1].SourceText, Math.Min(2, _settings.ContextParagraphCount));
                 }
 
-                // ชิ้นนี้ต้องแปล
-                var matchedGlossary = GlossaryService.FindMatchingEntries(chunk.SourceText, allGlossary);
-                string translatedChunk = string.Empty;
-                string? retryHint = null;
-                bool validated = false;
-                int maxAttempts = 1 + Math.Clamp(_settings.MaxRetryAttempts, 0, 5);
-                int attempt = 0;
+                // ชิ้นนี้ต้องแปล (รองรับ auto-split อัตโนมัติสูงสุด 2 ระดับหากชน finish_reason: length)
+                var (translatedChunk, chunkHasWarning, chunkWarningMessage) = await TranslateSegmentWithAutoSplitAsync(
+                    story,
+                    chunk.SourceText,
+                    allGlossary,
+                    previousSourceContext,
+                    previousTranslationContext,
+                    nextSourceContext,
+                    chunkIndex: i,
+                    chunks,
+                    chapter,
+                    preserveExistingTranslation,
+                    appendedParts,
+                    progress,
+                    cancellationToken);
 
-                while (attempt < maxAttempts && !validated)
-                {
-                    attempt++;
-                    var messages = PromptBuilder.BuildMessages(
-                        story,
-                        chunk.SourceText,
-                        matchedGlossary,
-                        previousSourceContext,
-                        previousTranslationContext,
-                        retryHint,
-                        _settings.CustomSystemPrompt,
-                        nextSourceContext,
-                        _settings.PovMode);
-
-                    progress.Report(new TranslationProgressInfo
-                    {
-                        CurrentChunkIndex = i + 1,
-                        TotalChunks = chunks.Count,
-                        StatusMessage = $"กำลังแปลส่วนที่ {i + 1}/{chunks.Count} (รอบที่ {attempt})..."
-                    });
-
-                    string rawResult = await StreamChunkWithProgressAsync(
-                        messages,
-                        modelOverride: null,
-                        statusPrefix: $"กำลังแปลส่วนที่ {i + 1}/{chunks.Count}",
-                        chunks,
-                        chunkIndex: i,
-                        chapter,
-                        preserveExistingTranslation,
-                        appendedParts,
-                        progress,
-                        cancellationToken);
-
-                    var validation = OutputValidator.Validate(
-                        chunk.SourceText,
-                        rawResult,
-                        matchedGlossary,
-                        _settings.StripThinkTags,
-                        _settings.MaxEnglishRatioPercent,
-                        _settings.CustomStripPrefixes);
-
-                    if (validation.IsValid)
-                    {
-                        translatedChunk = validation.CleanedText;
-                        chunk.HasWarning = validation.HasParagraphMismatchWarning;
-                        chunk.WarningMessage = validation.RetryHint ?? string.Empty;
-                        validated = true;
-                    }
-                    else
-                    {
-                        retryHint = validation.RetryHint;
-                        if (attempt >= maxAttempts)
-                        {
-                            // ถ้าลองครบตามจำนวนครั้งแล้วยังไม่ผ่าน ให้ใช้ข้อความที่ Cleaned แล้ว เพื่อไม่ให้สะดุด
-                            translatedChunk = validation.CleanedText;
-                            chunk.HasWarning = true;
-                            chunk.WarningMessage = $"ตรวจพบข้อผิดพลาดหลังลองแปล {maxAttempts} ครั้ง: {validation.RetryHint}";
-                        }
-                    }
-                }
-
-                if (_settings.EnablePolishMode && !string.IsNullOrWhiteSpace(translatedChunk))
-                {
-                    string? polishModel = string.IsNullOrWhiteSpace(_settings.PolishModelName)
-                        ? null
-                        : _settings.PolishModelName.Trim();
-
-                    var polishMessages = PromptBuilder.BuildPolishMessages(
-                        story,
-                        chunk.SourceText,
-                        translatedChunk,
-                        matchedGlossary,
-                        previousTranslationContext,
-                        _settings.CustomPolishSystemPrompt,
-                        _settings.PovMode);
-
-                    progress.Report(new TranslationProgressInfo
-                    {
-                        CurrentChunkIndex = i + 1,
-                        TotalChunks = chunks.Count,
-                        StatusMessage = $"กำลังเกลาคำส่วนที่ {i + 1}/{chunks.Count}..."
-                    });
-
-                    string rawPolished = await StreamChunkWithProgressAsync(
-                        polishMessages,
-                        modelOverride: polishModel,
-                        statusPrefix: $"กำลังเกลาคำส่วนที่ {i + 1}/{chunks.Count}",
-                        chunks,
-                        chunkIndex: i,
-                        chapter,
-                        preserveExistingTranslation,
-                        appendedParts,
-                        progress,
-                        cancellationToken);
-
-                    var polishValidation = OutputValidator.Validate(
-                        chunk.SourceText,
-                        rawPolished,
-                        matchedGlossary,
-                        _settings.StripThinkTags,
-                        _settings.MaxEnglishRatioPercent,
-                        _settings.CustomStripPrefixes);
-                    if (polishValidation.IsValid)
-                    {
-                        translatedChunk = polishValidation.CleanedText;
-                        chunk.HasWarning = polishValidation.HasParagraphMismatchWarning;
-                        chunk.WarningMessage = polishValidation.RetryHint ?? string.Empty;
-                    }
-                }
+                chunk.HasWarning = chunkHasWarning;
+                chunk.WarningMessage = chunkWarningMessage;
 
                 // รอการบันทึก chunk ก่อนหน้า (ถ้ายังทำงานอยู่) เพื่อไม่ให้เขียน SQLite ซ้อนกัน
                 if (pendingSaveTask != null)
@@ -468,6 +369,299 @@ public class TranslationPipeline
         }
 
         return chunkSb.ToString();
+    }
+
+    private async Task<(string TranslatedText, bool HasWarning, string WarningMessage)> TranslateSegmentWithAutoSplitAsync(
+        Story story,
+        string sourceText,
+        List<GlossaryEntry> allGlossary,
+        string? previousSourceContext,
+        string? previousTranslationContext,
+        string? nextSourceContext,
+        int chunkIndex,
+        List<ChapterChunk> chunks,
+        Chapter chapter,
+        bool preserveExistingTranslation,
+        List<string> appendedParts,
+        IProgress<TranslationProgressInfo> progress,
+        CancellationToken cancellationToken,
+        int splitDepth = 0)
+    {
+        var matchedGlossary = GlossaryService.FindMatchingEntries(sourceText, allGlossary);
+        string translatedChunk = string.Empty;
+        bool hasWarning = false;
+        string warningMessage = string.Empty;
+        string? retryHint = null;
+        bool validated = false;
+        int maxAttempts = 1 + Math.Clamp(_settings.MaxRetryAttempts, 0, 5);
+        int attempt = 0;
+
+        while (attempt < maxAttempts && !validated)
+        {
+            attempt++;
+            var messages = PromptBuilder.BuildMessages(
+                story,
+                sourceText,
+                matchedGlossary,
+                previousSourceContext,
+                previousTranslationContext,
+                retryHint,
+                _settings.CustomSystemPrompt,
+                nextSourceContext,
+                _settings.PovMode);
+
+            progress.Report(new TranslationProgressInfo
+            {
+                CurrentChunkIndex = chunkIndex + 1,
+                TotalChunks = chunks.Count,
+                StatusMessage = $"กำลังแปลส่วนที่ {chunkIndex + 1}/{chunks.Count} (รอบที่ {attempt})..."
+            });
+
+            string rawResult;
+            try
+            {
+                rawResult = await StreamChunkWithProgressAsync(
+                    messages,
+                    modelOverride: null,
+                    statusPrefix: $"กำลังแปลส่วนที่ {chunkIndex + 1}/{chunks.Count}",
+                    chunks,
+                    chunkIndex,
+                    chapter,
+                    preserveExistingTranslation,
+                    appendedParts,
+                    progress,
+                    cancellationToken);
+            }
+            catch (InvalidOperationException ex) when (LlmClient.IsLengthTruncationException(ex) && splitDepth < 2 && TrySplitInHalf(sourceText, out string firstHalf, out string secondHalf))
+            {
+                string? midLookAhead = _settings.EnableLookAheadContext && _settings.ContextParagraphCount > 0
+                    ? GetFirstParagraphs(secondHalf, Math.Min(2, _settings.ContextParagraphCount))
+                    : null;
+
+                progress.Report(new TranslationProgressInfo
+                {
+                    CurrentChunkIndex = chunkIndex + 1,
+                    TotalChunks = chunks.Count,
+                    StatusMessage = $"ส่วนที่ {chunkIndex + 1}/{chunks.Count} ยาวเกินขีดจำกัด กำลังแบ่งครึ่งแปลอัตโนมัติ..."
+                });
+
+                var firstRes = await TranslateSegmentWithAutoSplitAsync(
+                    story,
+                    firstHalf,
+                    allGlossary,
+                    previousSourceContext,
+                    previousTranslationContext,
+                    midLookAhead,
+                    chunkIndex,
+                    chunks,
+                    chapter,
+                    preserveExistingTranslation,
+                    appendedParts,
+                    progress,
+                    cancellationToken,
+                    splitDepth + 1);
+
+                string midPrevSource = GetLastParagraphs(firstHalf, _settings.ContextParagraphCount);
+                string midPrevTrans = GetLastParagraphs(firstRes.TranslatedText, _settings.ContextParagraphCount);
+
+                var secondRes = await TranslateSegmentWithAutoSplitAsync(
+                    story,
+                    secondHalf,
+                    allGlossary,
+                    midPrevSource,
+                    midPrevTrans,
+                    nextSourceContext,
+                    chunkIndex,
+                    chunks,
+                    chapter,
+                    preserveExistingTranslation,
+                    appendedParts,
+                    progress,
+                    cancellationToken,
+                    splitDepth + 1);
+
+                string combined = string.Join("\n\n", new[] { firstRes.TranslatedText, secondRes.TranslatedText }
+                    .Where(t => !string.IsNullOrWhiteSpace(t)));
+                bool combinedWarn = firstRes.HasWarning || secondRes.HasWarning;
+                string combinedWarnMsg = string.Join(" | ", new[] { firstRes.WarningMessage, secondRes.WarningMessage }
+                    .Where(m => !string.IsNullOrWhiteSpace(m)));
+                return (combined, combinedWarn, combinedWarnMsg);
+            }
+
+            var validation = OutputValidator.Validate(
+                sourceText,
+                rawResult,
+                matchedGlossary,
+                _settings.StripThinkTags,
+                _settings.MaxEnglishRatioPercent,
+                _settings.CustomStripPrefixes);
+
+            if (validation.IsValid)
+            {
+                translatedChunk = validation.CleanedText;
+                hasWarning = validation.HasParagraphMismatchWarning;
+                warningMessage = validation.RetryHint ?? string.Empty;
+                validated = true;
+            }
+            else
+            {
+                retryHint = validation.RetryHint;
+                if (attempt >= maxAttempts)
+                {
+                    // ถ้าลองครบตามจำนวนครั้งแล้วยังไม่ผ่าน ให้ใช้ข้อความที่ Cleaned แล้ว เพื่อไม่ให้สะดุด
+                    translatedChunk = validation.CleanedText;
+                    hasWarning = true;
+                    warningMessage = $"ตรวจพบข้อผิดพลาดหลังลองแปล {maxAttempts} ครั้ง: {validation.RetryHint}";
+                }
+            }
+        }
+
+        if (_settings.EnablePolishMode && !string.IsNullOrWhiteSpace(translatedChunk))
+        {
+            string? polishModel = string.IsNullOrWhiteSpace(_settings.PolishModelName)
+                ? null
+                : _settings.PolishModelName.Trim();
+
+            var polishMessages = PromptBuilder.BuildPolishMessages(
+                story,
+                sourceText,
+                translatedChunk,
+                matchedGlossary,
+                previousTranslationContext,
+                _settings.CustomPolishSystemPrompt,
+                _settings.PovMode);
+
+            progress.Report(new TranslationProgressInfo
+            {
+                CurrentChunkIndex = chunkIndex + 1,
+                TotalChunks = chunks.Count,
+                StatusMessage = $"กำลังเกลาคำส่วนที่ {chunkIndex + 1}/{chunks.Count}..."
+            });
+
+            try
+            {
+                string rawPolished = await StreamChunkWithProgressAsync(
+                    polishMessages,
+                    modelOverride: polishModel,
+                    statusPrefix: $"กำลังเกลาคำส่วนที่ {chunkIndex + 1}/{chunks.Count}",
+                    chunks,
+                    chunkIndex,
+                    chapter,
+                    preserveExistingTranslation,
+                    appendedParts,
+                    progress,
+                    cancellationToken);
+
+                var polishValidation = OutputValidator.Validate(
+                    sourceText,
+                    rawPolished,
+                    matchedGlossary,
+                    _settings.StripThinkTags,
+                    _settings.MaxEnglishRatioPercent,
+                    _settings.CustomStripPrefixes);
+                if (polishValidation.IsValid)
+                {
+                    translatedChunk = polishValidation.CleanedText;
+                    hasWarning = polishValidation.HasParagraphMismatchWarning;
+                    warningMessage = polishValidation.RetryHint ?? string.Empty;
+                }
+            }
+            catch (InvalidOperationException ex) when (LlmClient.IsLengthTruncationException(ex))
+            {
+                // Preserve valid first-pass draft if polish pass exceeds max_tokens
+            }
+        }
+
+        return (translatedChunk, hasWarning, warningMessage);
+    }
+
+    private static bool TrySplitInHalf(string text, out string firstHalf, out string secondHalf)
+    {
+        firstHalf = string.Empty;
+        secondHalf = string.Empty;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+
+        string normalized = text.Replace("\r\n", "\n").Replace("\r", "\n").Trim();
+
+        var paragraphs = normalized.Split(new[] { "\n\n" }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => p.Trim())
+            .Where(p => !string.IsNullOrEmpty(p))
+            .ToArray();
+        if (paragraphs.Length >= 2)
+        {
+            int splitIdx = FindBalancedSplitIndex(paragraphs);
+            firstHalf = string.Join("\n\n", paragraphs.Take(splitIdx));
+            secondHalf = string.Join("\n\n", paragraphs.Skip(splitIdx));
+            return !string.IsNullOrWhiteSpace(firstHalf) && !string.IsNullOrWhiteSpace(secondHalf);
+        }
+
+        var lines = normalized.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Trim())
+            .Where(l => !string.IsNullOrEmpty(l))
+            .ToArray();
+        if (lines.Length >= 2)
+        {
+            int splitIdx = FindBalancedSplitIndex(lines);
+            firstHalf = string.Join("\n", lines.Take(splitIdx));
+            secondHalf = string.Join("\n", lines.Skip(splitIdx));
+            return !string.IsNullOrWhiteSpace(firstHalf) && !string.IsNullOrWhiteSpace(secondHalf);
+        }
+
+        int halfWords = Math.Max(15, Chunker.EstimateWordCount(normalized) / 2);
+        var sentencePieces = Chunker.SplitIntoChunks(normalized, halfWords);
+        if (sentencePieces.Count >= 2)
+        {
+            int splitIdx = FindBalancedSplitIndex(sentencePieces);
+            firstHalf = string.Join(" ", sentencePieces.Take(splitIdx));
+            secondHalf = string.Join(" ", sentencePieces.Skip(splitIdx));
+            return !string.IsNullOrWhiteSpace(firstHalf) && !string.IsNullOrWhiteSpace(secondHalf);
+        }
+
+        if (normalized.Length >= 40)
+        {
+            int mid = normalized.Length / 2;
+            int bestSpace = -1;
+            for (int offset = 0; offset < mid; offset++)
+            {
+                if (mid + offset < normalized.Length && char.IsWhiteSpace(normalized[mid + offset]))
+                {
+                    bestSpace = mid + offset;
+                    break;
+                }
+                if (mid - offset > 0 && char.IsWhiteSpace(normalized[mid - offset]))
+                {
+                    bestSpace = mid - offset;
+                    break;
+                }
+            }
+            if (bestSpace > 0)
+            {
+                firstHalf = normalized.Substring(0, bestSpace).Trim();
+                secondHalf = normalized.Substring(bestSpace + 1).Trim();
+                return !string.IsNullOrWhiteSpace(firstHalf) && !string.IsNullOrWhiteSpace(secondHalf);
+            }
+        }
+
+        return false;
+    }
+
+    private static int FindBalancedSplitIndex(IReadOnlyList<string> items)
+    {
+        int totalLen = items.Sum(x => x.Length);
+        int running = 0;
+        int bestIdx = 1;
+        int bestDiff = int.MaxValue;
+        for (int i = 1; i < items.Count; i++)
+        {
+            running += items[i - 1].Length;
+            int diff = Math.Abs(running - (totalLen - running));
+            if (diff < bestDiff)
+            {
+                bestDiff = diff;
+                bestIdx = i;
+            }
+        }
+        return bestIdx;
     }
 
     private static string GetLastParagraphs(string text, int count)
