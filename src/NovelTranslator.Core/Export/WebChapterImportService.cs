@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -41,14 +42,18 @@ public sealed record WebChapterResult(
 
 public static class WebChapterImportService
 {
-    internal const int MaxResponseBytes = 5 * 1024 * 1024;
+    public const int MaxResponseBytes = 5 * 1024 * 1024;
     private static readonly HttpClient HttpClient = CreateHttpClient();
 
     private static HttpClient CreateHttpClient()
     {
-        var handler = new HttpClientHandler
+        var handler = new SocketsHttpHandler
         {
-            AutomaticDecompression = DecompressionMethods.All
+            AllowAutoRedirect = false,
+            AutomaticDecompression = DecompressionMethods.All,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            UseCookies = false,
+            ConnectCallback = ConnectPublicHostAsync
         };
         var client = new HttpClient(handler)
         {
@@ -58,6 +63,37 @@ public static class WebChapterImportService
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
         client.DefaultRequestHeaders.AcceptLanguage.ParseAdd("th,en-US;q=0.9,en;q=0.8");
         return client;
+    }
+
+    private static async ValueTask<Stream> ConnectPublicHostAsync(
+        SocketsHttpConnectionContext context,
+        CancellationToken cancellationToken)
+    {
+        var targetUri = new UriBuilder(Uri.UriSchemeHttps, context.DnsEndPoint.Host, context.DnsEndPoint.Port).Uri;
+        IPAddress[] addresses = await ValidateHostDnsAsync(targetUri, cancellationToken);
+
+        Exception? lastError = null;
+        foreach (var address in addresses)
+        {
+            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                await socket.ConnectAsync(new IPEndPoint(address, context.DnsEndPoint.Port), cancellationToken);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch (Exception ex) when (ex is SocketException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                lastError = ex;
+                socket.Dispose();
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
+
+        throw lastError ?? new SocketException((int)SocketError.HostNotFound);
     }
 
     public static Task<WebChapterResult> FetchReadableChapterAsync(string url, CancellationToken cancellationToken = default)
@@ -287,6 +323,13 @@ public static class WebChapterImportService
         return orderedCount.Take(Math.Clamp(count, 1, 200)).ToList();
     }
 
+    private static bool IsRedirectStatusCode(HttpStatusCode statusCode)
+        => statusCode is HttpStatusCode.MovedPermanently
+            or HttpStatusCode.Found
+            or HttpStatusCode.SeeOther
+            or HttpStatusCode.TemporaryRedirect
+            or HttpStatusCode.PermanentRedirect;
+
     private static async Task<(string FinalUrl, string Html)> FetchRawHtmlAsync(string url, HttpClient httpClient, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(url) ||
@@ -301,16 +344,51 @@ public static class WebChapterImportService
             throw new ArgumentException("ไม่อนุญาตให้ดึงข้อมูลจากเครือข่ายภายในหรือ localhost", nameof(url));
         }
 
+        const int maxRedirects = 5;
+        Uri currentUri = uri;
+        HttpResponseMessage? response = null;
+
         try
         {
-            using var response = await httpClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            for (int hop = 0; ; hop++)
+            {
+                response = await httpClient.GetAsync(currentUri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                if (IsRedirectStatusCode(response.StatusCode) && response.Headers.Location != null)
+                {
+                    if (hop >= maxRedirects)
+                    {
+                        throw new HttpRequestException($"เว็บไซต์มีการ Redirect เกิน {maxRedirects} ครั้ง", null, response.StatusCode);
+                    }
+
+                    Uri location = response.Headers.Location;
+                    Uri nextUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
+                    response.Dispose();
+                    response = null;
+
+                    if (nextUri.Scheme != Uri.UriSchemeHttp && nextUri.Scheme != Uri.UriSchemeHttps)
+                    {
+                        throw new ArgumentException("ไม่อนุญาตให้ Redirect ไปยังโปรโตคอลที่ไม่ปลอดภัย", nameof(url));
+                    }
+                    if (IsBlockedUri(nextUri))
+                    {
+                        throw new ArgumentException("ไม่อนุญาตให้ Redirect ไปยังเครือข่ายภายในหรือ localhost", nameof(url));
+                    }
+
+                    currentUri = nextUri;
+                    continue;
+                }
+                break;
+            }
+
             if (!response.IsSuccessStatusCode)
             {
                 throw new HttpRequestException(
-                    $"เว็บไซต์ตอบกลับรหัส {(int)response.StatusCode} ({response.ReasonPhrase}) — เว็บอาจมีระบบป้องกันบอท กรุณาคัดลอกข้อความมาวางเอง");
+                    $"เว็บไซต์ตอบกลับรหัส {(int)response.StatusCode} ({response.ReasonPhrase}) — เว็บอาจมีระบบป้องกันบอท กรุณาคัดลอกข้อความมาวางเอง",
+                    null,
+                    response.StatusCode);
             }
 
-            Uri finalUri = response.RequestMessage?.RequestUri ?? uri;
+            Uri finalUri = response.RequestMessage?.RequestUri ?? currentUri;
             if (IsBlockedUri(finalUri))
             {
                 throw new ArgumentException("ไม่อนุญาตให้ดึงข้อมูลจากเครือข่ายภายในหรือ localhost", nameof(url));
@@ -340,6 +418,10 @@ public static class WebChapterImportService
         {
             throw new HttpRequestException(
                 $"ไม่สามารถดึงหน้าเว็บได้ ({ex.Message}) — เว็บอาจบล็อกการเข้าถึงหรือต้องใช้เบราว์เซอร์ กรุณาคัดลอกข้อความมาวางเอง", ex);
+        }
+        finally
+        {
+            response?.Dispose();
         }
     }
 
@@ -832,6 +914,10 @@ public static class WebChapterImportService
         if (!Uri.TryCreate(baseUri, trimmed, out var resolved)) return null;
         if (resolved.Scheme != Uri.UriSchemeHttp && resolved.Scheme != Uri.UriSchemeHttps) return null;
         if (IsBlockedUri(resolved)) return null;
+        if (!string.Equals(NormalizeHost(resolved.Host), NormalizeHost(baseUri.Host), StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
 
         string clean = StripFragment(resolved).ToString();
         return string.Equals(clean, currentCleanUrl, StringComparison.OrdinalIgnoreCase) ? null : clean;
@@ -1076,7 +1162,12 @@ public static class WebChapterImportService
     }
 
     private static string NormalizeHost(string host)
-        => host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? host[4..] : host;
+    {
+        string trimmed = host.Trim().TrimEnd('.');
+        if (trimmed.StartsWith("www.", StringComparison.OrdinalIgnoreCase)) return trimmed[4..];
+        if (trimmed.StartsWith("m.", StringComparison.OrdinalIgnoreCase)) return trimmed[2..];
+        return trimmed;
+    }
 
     private static string NormalizeWhitespace(string raw)
         => string.IsNullOrWhiteSpace(raw) ? string.Empty : Regex.Replace(raw, @"\s+", " ").Trim();
@@ -1091,19 +1182,19 @@ public static class WebChapterImportService
         return Regex.Replace(joined, @"\n{3,}", "\n\n").Trim();
     }
 
-    public static bool IsBlockedUri(Uri uri)
+    public static bool IsBlockedIpAddress(IPAddress ip)
     {
-        if (uri.IsLoopback || uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+        if (ip.IsIPv4MappedToIPv6)
         {
-            return true;
+            ip = ip.MapToIPv4();
         }
 
-        if (!IPAddress.TryParse(uri.Host, out var ip))
-        {
-            return false;
-        }
-
-        if (IPAddress.IsLoopback(ip) || ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal)
+        if (IPAddress.IsLoopback(ip)
+            || IPAddress.Any.Equals(ip)
+            || IPAddress.IPv6Any.Equals(ip)
+            || ip.IsIPv6LinkLocal
+            || ip.IsIPv6SiteLocal
+            || ip.IsIPv6Multicast)
         {
             return true;
         }
@@ -1111,17 +1202,71 @@ public static class WebChapterImportService
         byte[] bytes = ip.GetAddressBytes();
         if (bytes.Length == 4)
         {
-            // Reject 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16
+            // Block 0.0.0.0/8, 10/8, 100.64/10 (CGNAT), 127/8, 169.254/16, 172.16/12, 192.168/16, multicast/reserved (>=224)
             return bytes[0] == 0
                 || bytes[0] == 10
+                || (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127)
                 || bytes[0] == 127
                 || (bytes[0] == 169 && bytes[1] == 254)
                 || (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31)
-                || (bytes[0] == 192 && bytes[1] == 168);
+                || (bytes[0] == 192 && bytes[1] == 168)
+                || bytes[0] >= 224;
         }
 
-        // IPv6 unique local fc00::/7
-        return bytes.Length == 16 && (bytes[0] & 0xFE) == 0xFC;
+        // IPv6 ULA (fc00::/7) and link-local (fe80::/10)
+        return bytes.Length == 16 && ((bytes[0] & 0xFE) == 0xFC || (bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80));
+    }
+
+    public static bool IsBlockedUri(Uri uri)
+    {
+        string host = uri.DnsSafeHost.Trim().Trim('[', ']').TrimEnd('.');
+        if (string.IsNullOrEmpty(host)
+            || uri.IsLoopback
+            || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!IPAddress.TryParse(host, out var ip))
+        {
+            return false;
+        }
+
+        return IsBlockedIpAddress(ip);
+    }
+
+    internal static async Task<IPAddress[]> ValidateHostDnsAsync(
+        Uri uri,
+        CancellationToken cancellationToken = default,
+        Func<string, CancellationToken, Task<IPAddress[]>>? dnsResolver = null)
+    {
+        if (IsBlockedUri(uri))
+        {
+            throw new ArgumentException("ไม่อนุญาตให้ดึงข้อมูลจากเครือข่ายภายในหรือ localhost", nameof(uri));
+        }
+
+        string host = uri.DnsSafeHost.Trim().Trim('[', ']').TrimEnd('.');
+        if (IPAddress.TryParse(host, out var literalIp))
+        {
+            if (IsBlockedIpAddress(literalIp))
+            {
+                throw new ArgumentException("ไม่อนุญาตให้ดึงข้อมูลจากเครือข่ายภายในหรือ localhost", nameof(uri));
+            }
+            return new[] { literalIp };
+        }
+
+        IPAddress[] addresses = dnsResolver != null
+            ? await dnsResolver(host, cancellationToken)
+            : await Dns.GetHostAddressesAsync(host, cancellationToken);
+
+        if (addresses.Length == 0 || addresses.Any(IsBlockedIpAddress))
+        {
+            throw new ArgumentException("ไม่อนุญาตให้ดึงข้อมูลจากเครือข่ายภายในหรือ localhost", nameof(uri));
+        }
+
+        return addresses;
     }
 
     private static async Task<string> ReadContentWithLimitAsync(HttpContent content, int maxBytes, CancellationToken cancellationToken)

@@ -514,7 +514,7 @@ public partial class MainWindow : Window
             };
             var hintBlock = new TextBlock
             {
-                Text = $"ลิงก์ทดสอบบนเครื่องนี้: {server.LocalUrl}\nหมายเหตุ: หากมือถือเปิดไม่ได้ในครั้งแรก ให้กดอนุญาต (Allow) ใน Windows Firewall เมื่อระบบแจ้งเตือน",
+                Text = $"ลิงก์ทดสอบบนเครื่องนี้: {server.AuthenticatedLocalUrl}\nหมายเหตุ: ลิงก์มีรหัสผ่านชั่วคราว (Session Token) เฉพาะเซสชันนี้ · หากมือถือเปิดไม่ได้ในครั้งแรก ให้กดอนุญาต (Allow) ใน Windows Firewall",
                 FontSize = 11,
                 Foreground = GetThemeBrush("TextMutedBrush", "#85858B"),
                 TextWrapping = TextWrapping.Wrap,

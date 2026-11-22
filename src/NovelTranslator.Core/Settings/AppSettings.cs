@@ -285,6 +285,10 @@ public class AppSettings
                         writer.Flush();
                     }
                     File.Move(tempPath, path, overwrite: true);
+                    if (!OperatingSystem.IsWindows())
+                    {
+                        try { File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { }
+                    }
                     break;
                 }
                 catch (IOException) when (attempt < 2)
@@ -295,21 +299,28 @@ public class AppSettings
         }
     }
 
+    internal static Func<byte[], bool, byte[]>? DpapiRunnerOverride { get; set; }
+
     private static string ProtectApiKey(string? rawKey)
     {
         if (string.IsNullOrWhiteSpace(rawKey)) return string.Empty;
         if (rawKey.StartsWith(DpapiPrefix, StringComparison.Ordinal)) return rawKey;
         if (!OperatingSystem.IsWindows()) return rawKey;
 
+        byte[] plainBytes = Encoding.UTF8.GetBytes(rawKey);
         try
         {
-            byte[] plainBytes = Encoding.UTF8.GetBytes(rawKey);
-            byte[] encrypted = RunDpapi(plainBytes, protect: true);
+            var runner = DpapiRunnerOverride ?? RunDpapi;
+            byte[] encrypted = runner(plainBytes, true);
             return DpapiPrefix + Convert.ToBase64String(encrypted);
         }
-        catch
+        catch (Exception ex)
         {
-            return rawKey;
+            throw new InvalidOperationException("ไม่สามารถเข้ารหัส API Key ด้วย Windows DPAPI ได้ จึงยกเลิกการบันทึกเพื่อความปลอดภัย", ex);
+        }
+        finally
+        {
+            Array.Clear(plainBytes);
         }
     }
 
@@ -319,15 +330,21 @@ public class AppSettings
         if (!storedKey.StartsWith(DpapiPrefix, StringComparison.Ordinal)) return storedKey;
         if (!OperatingSystem.IsWindows()) return string.Empty;
 
+        byte[]? plain = null;
         try
         {
             byte[] cipherBytes = Convert.FromBase64String(storedKey.Substring(DpapiPrefix.Length));
-            byte[] plain = RunDpapi(cipherBytes, protect: false);
+            var runner = DpapiRunnerOverride ?? RunDpapi;
+            plain = runner(cipherBytes, false);
             return Encoding.UTF8.GetString(plain);
         }
         catch
         {
             return string.Empty;
+        }
+        finally
+        {
+            if (plain != null) Array.Clear(plain);
         }
     }
 
@@ -390,8 +407,16 @@ public class AppSettings
         }
         finally
         {
-            if (inBlob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(inBlob.pbData);
-            if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
+            if (inBlob.pbData != IntPtr.Zero)
+            {
+                if (inBlob.cbData > 0) Marshal.Copy(new byte[inBlob.cbData], 0, inBlob.pbData, inBlob.cbData);
+                Marshal.FreeHGlobal(inBlob.pbData);
+            }
+            if (outBlob.pbData != IntPtr.Zero)
+            {
+                if (outBlob.cbData > 0) Marshal.Copy(new byte[outBlob.cbData], 0, outBlob.pbData, outBlob.cbData);
+                LocalFree(outBlob.pbData);
+            }
         }
     }
 }

@@ -1,0 +1,26 @@
+﻿{
+    "Version":  "v7.19",
+    "TotalTests":  18,
+    "PassedTests":  1,
+    "FailedTests":  17,
+    "Outcomes":  {
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_01_IsBlockedUri_BlocksIpv4MappedIpv6TrailingDotUnspecifiedCgnatAndMulticast(blockedUrl: \"http://100.127.255.254/\")":  "Failed",
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_01_IsBlockedUri_BlocksIpv4MappedIpv6TrailingDotUnspecifiedCgnatAndMulticast(blockedUrl: \"http://localhost./api/tags\")":  "Failed",
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_04_WebView2Sandbox_BlocksPopupsIframesDownloadsPermissionsCrossOriginAndHugeIpc":  "Failed",
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_01_IsBlockedUri_BlocksIpv4MappedIpv6TrailingDotUnspecifiedCgnatAndMulticast(blockedUrl: \"http://[::ffff:192.168.1.1]/\")":  "Failed",
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_07_ProtectApiKey_DoesNotSilentlyFallbackToPlaintextOnDpapiFailureAndZeroesBuffers":  "Failed",
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_03_ValidateHostDns_BlocksExternalDomainResolvingToPrivateOrLoopbackIp":  "Failed",
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_01_IsBlockedUri_BlocksIpv4MappedIpv6TrailingDotUnspecifiedCgnatAndMulticast(blockedUrl: \"http://[::ffff:127.0.0.1]/\")":  "Passed",
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_01_IsBlockedUri_BlocksIpv4MappedIpv6TrailingDotUnspecifiedCgnatAndMulticast(blockedUrl: \"http://[ff02::1]/\")":  "Failed",
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_02_FetchRawHtml_BlocksHttpRedirectToLocalhostAndPrivateIp":  "Failed",
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_01_IsBlockedUri_BlocksIpv4MappedIpv6TrailingDotUnspecifiedCgnatAndMulticast(blockedUrl: \"http://100.64.0.1/\")":  "Failed",
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_06_LocalWifiServer_EnforcesHeaderLimitsAndTimeoutAgainstDos":  "Failed",
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_01_IsBlockedUri_BlocksIpv4MappedIpv6TrailingDotUnspecifiedCgnatAndMulticast(blockedUrl: \"http://[::ffff:169.254.169.254]/latest/meta-data\")":  "Failed",
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_01_IsBlockedUri_BlocksIpv4MappedIpv6TrailingDotUnspecifiedCgnatAndMulticast(blockedUrl: \"http://printer.local/\")":  "Failed",
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_08_ExtractNextChapterUrl_BlocksCrossDomainHijackingAndNovelDbHandlesSemicolons":  "Failed",
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_01_IsBlockedUri_BlocksIpv4MappedIpv6TrailingDotUnspecifiedCgnatAndMulticast(blockedUrl: \"http://sub.localhost/test\")":  "Failed",
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_01_IsBlockedUri_BlocksIpv4MappedIpv6TrailingDotUnspecifiedCgnatAndMulticast(blockedUrl: \"http://224.0.0.1/\")":  "Failed",
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_01_IsBlockedUri_BlocksIpv4MappedIpv6TrailingDotUnspecifiedCgnatAndMulticast(blockedUrl: \"http://[::]/\")":  "Failed",
+                     "NovelTranslator.Tests.Wave2SecurityTests.Wave2_05_LocalWifiServer_RequiresSessionTokenSetsCookieAndSecurityHeaders":  "Failed"
+                 }
+}

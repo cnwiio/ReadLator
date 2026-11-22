@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,18 +21,28 @@ namespace NovelTranslator.Core.Export;
 /// </summary>
 public sealed class LocalWifiServer : IDisposable
 {
+    internal const int MaxConcurrentClients = 16;
+    private const int MaxHeaderBytes = 8192;
+    private const int MaxHeaderLines = 64;
+    private const string AuthCookieName = "nt_wifi_token";
+
     private readonly NovelRepository _repository;
     private readonly Func<long?>? _getPreferredStoryId;
     private readonly Func<string?>? _getPreferredFontFamily;
     private readonly string? _customFontsDirectory;
     private readonly int _preferredPort;
+    private readonly object _lifecycleLock = new();
+    private readonly SemaphoreSlim _concurrencyGate = new(MaxConcurrentClients, MaxConcurrentClients);
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
 
     public int Port { get; private set; }
     public bool IsRunning { get; private set; }
-    public string LanUrl => $"http://{GetLocalLanIp()}:{Port}/";
+    public string AccessToken { get; private set; } = string.Empty;
+    internal TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(10);
+    public string LanUrl => $"http://{GetLocalLanIp()}:{Port}/?token={AccessToken}";
     public string LocalUrl => $"http://127.0.0.1:{Port}/";
+    public string AuthenticatedLocalUrl => $"http://127.0.0.1:{Port}/?token={AccessToken}";
 
     public LocalWifiServer(
         NovelRepository repository,
@@ -49,49 +60,59 @@ public sealed class LocalWifiServer : IDisposable
 
     public void Start()
     {
-        if (IsRunning) return;
-
-        try
+        lock (_lifecycleLock)
         {
-            _listener = new TcpListener(IPAddress.Any, _preferredPort);
-            _listener.Start();
-        }
-        catch (SocketException)
-        {
-            _listener?.Stop();
-            _listener = new TcpListener(IPAddress.Any, 0);
-            _listener.Start();
-        }
+            if (IsRunning) return;
 
-        Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-        _cts = new CancellationTokenSource();
-        IsRunning = true;
+            try
+            {
+                _listener = new TcpListener(IPAddress.Any, _preferredPort);
+                _listener.Start();
+            }
+            catch (SocketException)
+            {
+                _listener?.Stop();
+                _listener = new TcpListener(IPAddress.Any, 0);
+                _listener.Start();
+            }
 
-        var token = _cts.Token;
-        _ = Task.Run(() => AcceptLoopAsync(token), token);
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            AccessToken = RandomNumberGenerator.GetHexString(16, lowercase: true);
+            _cts = new CancellationTokenSource();
+            IsRunning = true;
+
+            var token = _cts.Token;
+            var listenerSnapshot = _listener;
+            _ = Task.Run(() => AcceptLoopAsync(listenerSnapshot, token), CancellationToken.None);
+        }
     }
 
     public void Stop()
     {
-        if (!IsRunning && _listener == null) return;
-        IsRunning = false;
-        try { _cts?.Cancel(); } catch { }
-        try { _listener?.Stop(); } catch { }
-        _listener = null;
-        _cts?.Dispose();
-        _cts = null;
+        CancellationTokenSource? ctsToDispose;
+        lock (_lifecycleLock)
+        {
+            if (!IsRunning && _listener == null) return;
+            IsRunning = false;
+            try { _cts?.Cancel(); } catch { }
+            try { _listener?.Stop(); } catch { }
+            _listener = null;
+            ctsToDispose = _cts;
+            _cts = null;
+        }
+        ctsToDispose?.Dispose();
     }
 
     public void Dispose() => Stop();
 
-    private async Task AcceptLoopAsync(CancellationToken ct)
+    private async Task AcceptLoopAsync(TcpListener listener, CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested && _listener != null)
+        while (!ct.IsCancellationRequested)
         {
             TcpClient client;
             try
             {
-                client = await _listener.AcceptTcpClientAsync(ct);
+                client = await listener.AcceptTcpClientAsync(ct);
             }
             catch (OperationCanceledException)
             {
@@ -106,29 +127,152 @@ public sealed class LocalWifiServer : IDisposable
                 break;
             }
 
-            _ = Task.Run(() => HandleClientAsync(client, ct), ct);
+            if (!_concurrencyGate.Wait(0))
+            {
+                try { client.Dispose(); } catch { }
+                continue;
+            }
+
+            _ = Task.Run(() => HandleClientWithGateAsync(client, ct), CancellationToken.None);
         }
     }
 
-    private async Task HandleClientAsync(TcpClient client, CancellationToken ct)
+    private async Task HandleClientWithGateAsync(TcpClient client, CancellationToken serverCt)
+    {
+        try
+        {
+            await HandleClientAsync(client, serverCt);
+        }
+        finally
+        {
+            _concurrencyGate.Release();
+        }
+    }
+
+    private enum HttpHeaderReadStatus { Eof, Ok, TooLarge, Invalid }
+
+    private static async Task<(HttpHeaderReadStatus Status, string RequestLine, string? CookieToken)> ReadBoundedHttpHeadersAsync(
+        NetworkStream stream,
+        CancellationToken ct)
+    {
+        var ms = new MemoryStream();
+        byte[] buf = new byte[1024];
+        int terminatorIndex = -1;
+        int terminatorLen = 0;
+
+        while (true)
+        {
+            int read = await stream.ReadAsync(buf, ct);
+            if (read == 0)
+            {
+                return (HttpHeaderReadStatus.Eof, string.Empty, null);
+            }
+
+            if (ms.Length + read > MaxHeaderBytes)
+            {
+                return (HttpHeaderReadStatus.TooLarge, string.Empty, null);
+            }
+
+            ms.Write(buf, 0, read);
+            byte[] raw = ms.GetBuffer();
+            int len = (int)ms.Length;
+
+            for (int i = 0; i < len - 1; i++)
+            {
+                if (i + 3 < len && raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n')
+                {
+                    terminatorIndex = i;
+                    terminatorLen = 4;
+                    break;
+                }
+                if (raw[i] == '\n' && raw[i + 1] == '\n')
+                {
+                    terminatorIndex = i;
+                    terminatorLen = 2;
+                    break;
+                }
+            }
+
+            if (terminatorIndex >= 0) break;
+        }
+
+        string headerText = Encoding.ASCII.GetString(ms.GetBuffer(), 0, terminatorIndex);
+        string[] lines = headerText.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+        if (lines.Length == 0 || lines.Length > MaxHeaderLines)
+        {
+            return (HttpHeaderReadStatus.TooLarge, string.Empty, null);
+        }
+
+        string requestLine = lines[0];
+        if (string.IsNullOrWhiteSpace(requestLine))
+        {
+            return (HttpHeaderReadStatus.Invalid, string.Empty, null);
+        }
+
+        string? cookieToken = null;
+        for (int i = 1; i < lines.Length; i++)
+        {
+            int colon = lines[i].IndexOf(':');
+            if (colon <= 0) continue;
+            string name = lines[i][..colon].Trim();
+            if (!name.Equals("Cookie", StringComparison.OrdinalIgnoreCase)) continue;
+
+            string cookieHeader = lines[i][(colon + 1)..];
+            foreach (string part in cookieHeader.Split(';', StringSplitOptions.RemoveEmptyEntries))
+            {
+                int eq = part.IndexOf('=');
+                if (eq <= 0) continue;
+                if (part[..eq].Trim().Equals(AuthCookieName, StringComparison.Ordinal))
+                {
+                    cookieToken = part[(eq + 1)..].Trim();
+                    break;
+                }
+            }
+        }
+
+        _ = terminatorLen;
+        return (HttpHeaderReadStatus.Ok, requestLine, cookieToken);
+    }
+
+    private static bool FixedTimeEqualsAscii(string? candidate, string expected)
+    {
+        if (string.IsNullOrEmpty(candidate) || string.IsNullOrEmpty(expected)) return false;
+        byte[] a = Encoding.UTF8.GetBytes(candidate);
+        byte[] b = Encoding.UTF8.GetBytes(expected);
+        return CryptographicOperations.FixedTimeEquals(a, b);
+    }
+
+    private async Task HandleClientAsync(TcpClient client, CancellationToken serverCt)
     {
         using (client)
         {
             try
             {
-                client.ReceiveTimeout = 5000;
-                client.SendTimeout = 10000;
+                using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(serverCt);
+                reqCts.CancelAfter(RequestTimeout);
+                CancellationToken ct = reqCts.Token;
+
                 await using var stream = client.GetStream();
-                using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
-
-                string? requestLine = await reader.ReadLineAsync(ct);
-                if (string.IsNullOrWhiteSpace(requestLine)) return;
-
-                // อ่าน header ที่เหลือจนจบบรรทัดว่าง
-                string? headerLine;
-                while (!string.IsNullOrEmpty(headerLine = await reader.ReadLineAsync(ct))) { }
+                var (readStatus, requestLine, cookieToken) = await ReadBoundedHttpHeadersAsync(stream, ct);
+                if (readStatus == HttpHeaderReadStatus.Eof || readStatus == HttpHeaderReadStatus.Invalid)
+                {
+                    return;
+                }
+                if (readStatus == HttpHeaderReadStatus.TooLarge)
+                {
+                    await WriteResponseAsync(stream, "431 Request Header Fields Too Large", "text/plain; charset=utf-8", Array.Empty<byte>(), ct);
+                    return;
+                }
 
                 string[] parts = requestLine.Split(' ');
+                string method = parts.Length >= 1 ? parts[0].ToUpperInvariant() : "GET";
+                if (method != "GET" && method != "HEAD")
+                {
+                    await WriteResponseAsync(stream, "405 Method Not Allowed", "text/plain", Array.Empty<byte>(), ct);
+                    return;
+                }
+                bool isHead = method == "HEAD";
+
                 string rawTarget = parts.Length >= 2 ? parts[1] : "/";
                 int qIdx = rawTarget.IndexOf('?');
                 string path = qIdx >= 0 ? rawTarget[..qIdx] : rawTarget;
@@ -139,19 +283,35 @@ public sealed class LocalWifiServer : IDisposable
                     return;
                 }
 
+                var (storyIdParam, modeParam, queryToken) = ParseQuery(rawTarget);
+                string expectedToken = AccessToken;
+                bool authorizedByQuery = FixedTimeEqualsAscii(queryToken, expectedToken);
+                bool authorizedByCookie = FixedTimeEqualsAscii(cookieToken, expectedToken);
+                if (!authorizedByQuery && !authorizedByCookie)
+                {
+                    byte[] unauthBody = isHead
+                        ? Array.Empty<byte>()
+                        : Encoding.UTF8.GetBytes("Unauthorized: กรุณาเปิดลิงก์จากหน้าต่าง Wi-Fi ในโปรแกรม ReadLator");
+                    await WriteResponseAsync(stream, "401 Unauthorized", "text/plain; charset=utf-8", unauthBody, ct);
+                    return;
+                }
+
+                string? extraHeaders = authorizedByQuery
+                    ? $"Set-Cookie: {AuthCookieName}={expectedToken}; Path=/; HttpOnly; SameSite=Strict\r\n"
+                    : null;
+
                 if (path.StartsWith("/fonts/", StringComparison.Ordinal))
                 {
-                    await HandleFontRequestAsync(stream, path["/fonts/".Length..], ct);
+                    await HandleFontRequestAsync(stream, path["/fonts/".Length..], isHead, extraHeaders, ct);
                     return;
                 }
 
                 if (!string.Equals(path, "/", StringComparison.Ordinal))
                 {
-                    await WriteResponseAsync(stream, "404 Not Found", "text/plain", Array.Empty<byte>(), ct);
+                    await WriteResponseAsync(stream, "404 Not Found", "text/plain", Array.Empty<byte>(), ct, extraHeaders: extraHeaders);
                     return;
                 }
 
-                var (storyIdParam, modeParam) = ParseQuery(rawTarget);
                 var stories = await _repository.GetAllStoriesAsync();
                 Story? activeStory = storyIdParam.HasValue
                     ? stories.FirstOrDefault(s => s.Id == storyIdParam.Value)
@@ -205,60 +365,72 @@ public sealed class LocalWifiServer : IDisposable
                         customFontsDirectory: _customFontsDirectory);
                 }
 
-                byte[] body = Encoding.UTF8.GetBytes(html);
-                await WriteResponseAsync(stream, "200 OK", "text/html; charset=utf-8", body, ct);
+                byte[] body = isHead ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(html);
+                await WriteResponseAsync(stream, "200 OK", "text/html; charset=utf-8", body, ct, extraHeaders: extraHeaders);
             }
             catch
             {
-                // ข้ามกรณีไคลเอนต์ตัดการเชื่อมต่อก่อนส่งจบ
+                // ข้ามกรณีไคลเอนต์ตัดการเชื่อมต่อหรือหมดเวลารอคำขอ
             }
         }
     }
 
-    private async Task HandleFontRequestAsync(NetworkStream stream, string indexSegment, CancellationToken ct)
+    private async Task HandleFontRequestAsync(
+        NetworkStream stream,
+        string indexSegment,
+        bool isHead,
+        string? extraHeaders,
+        CancellationToken ct)
     {
         if (!int.TryParse(indexSegment, NumberStyles.None, CultureInfo.InvariantCulture, out int fontIdx))
         {
-            await WriteResponseAsync(stream, "404 Not Found", "text/plain", Array.Empty<byte>(), ct);
+            await WriteResponseAsync(stream, "404 Not Found", "text/plain", Array.Empty<byte>(), ct, extraHeaders: extraHeaders);
             return;
         }
 
         var installedFonts = CustomFontService.GetCustomFonts(_customFontsDirectory);
         if (fontIdx < 0 || fontIdx >= installedFonts.Count)
         {
-            await WriteResponseAsync(stream, "404 Not Found", "text/plain", Array.Empty<byte>(), ct);
+            await WriteResponseAsync(stream, "404 Not Found", "text/plain", Array.Empty<byte>(), ct, extraHeaders: extraHeaders);
             return;
         }
 
         string? fontFile = MobileExportService.SelectPrimaryFontFile(installedFonts[fontIdx].FilePaths);
         if (string.IsNullOrWhiteSpace(fontFile) || !File.Exists(fontFile))
         {
-            await WriteResponseAsync(stream, "404 Not Found", "text/plain", Array.Empty<byte>(), ct);
+            await WriteResponseAsync(stream, "404 Not Found", "text/plain", Array.Empty<byte>(), ct, extraHeaders: extraHeaders);
             return;
         }
 
-        byte[] fontBytes = await File.ReadAllBytesAsync(fontFile, ct);
+        byte[] fontBytes = isHead ? Array.Empty<byte>() : await File.ReadAllBytesAsync(fontFile, ct);
         string contentType = Path.GetExtension(fontFile).Equals(".otf", StringComparison.OrdinalIgnoreCase)
             ? "font/otf"
             : "font/ttf";
-        await WriteResponseAsync(stream, "200 OK", contentType, fontBytes, ct, cacheControl: "public, max-age=3600");
+        await WriteResponseAsync(stream, "200 OK", contentType, fontBytes, ct, cacheControl: "public, max-age=3600", extraHeaders: extraHeaders);
     }
 
-    private static (long? StoryId, string? Mode) ParseQuery(string rawTarget)
+    private static string SafeUnescape(string s)
+    {
+        try { return Uri.UnescapeDataString(s); }
+        catch { return s; }
+    }
+
+    private static (long? StoryId, string? Mode, string? Token) ParseQuery(string rawTarget)
     {
         int qIdx = rawTarget.IndexOf('?');
-        if (qIdx < 0 || qIdx + 1 >= rawTarget.Length) return (null, null);
+        if (qIdx < 0 || qIdx + 1 >= rawTarget.Length) return (null, null, null);
 
         long? storyId = null;
         string? mode = null;
+        string? token = null;
 
         string query = rawTarget[(qIdx + 1)..];
         foreach (string pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
         {
             int eq = pair.IndexOf('=');
             if (eq <= 0) continue;
-            string key = Uri.UnescapeDataString(pair[..eq]);
-            string val = Uri.UnescapeDataString(pair[(eq + 1)..]);
+            string key = SafeUnescape(pair[..eq]);
+            string val = SafeUnescape(pair[(eq + 1)..]);
 
             if (key.Equals("story", StringComparison.OrdinalIgnoreCase) && long.TryParse(val, out long id))
             {
@@ -268,9 +440,13 @@ public sealed class LocalWifiServer : IDisposable
             {
                 mode = val;
             }
+            else if (key.Equals("token", StringComparison.OrdinalIgnoreCase))
+            {
+                token = val;
+            }
         }
 
-        return (storyId, mode);
+        return (storyId, mode, token);
     }
 
     private static async Task WriteResponseAsync(
@@ -279,13 +455,17 @@ public sealed class LocalWifiServer : IDisposable
         string contentType,
         byte[] body,
         CancellationToken ct,
-        string cacheControl = "no-store")
+        string cacheControl = "no-store",
+        string? extraHeaders = null)
     {
         string headers =
             $"HTTP/1.1 {status}\r\n" +
             $"Content-Type: {contentType}\r\n" +
             $"Content-Length: {body.Length}\r\n" +
             $"Cache-Control: {cacheControl}\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "Referrer-Policy: no-referrer\r\n" +
+            (extraHeaders ?? string.Empty) +
             "Connection: close\r\n\r\n";
 
         byte[] headerBytes = Encoding.ASCII.GetBytes(headers);

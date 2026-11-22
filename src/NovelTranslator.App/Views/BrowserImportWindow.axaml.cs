@@ -6,6 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using Microsoft.Web.WebView2.Core;
 using NovelTranslator.Core.Export;
 
 namespace NovelTranslator.App.Views;
@@ -89,6 +90,15 @@ public partial class BrowserImportWindow : Window
         }
     }
 
+    internal static bool IsAllowedNavigationUri(string? rawUri)
+    {
+        if (string.IsNullOrWhiteSpace(rawUri)) return false;
+        if (string.Equals(rawUri.Trim(), "about:blank", StringComparison.OrdinalIgnoreCase)) return true;
+        return Uri.TryCreate(rawUri.Trim(), UriKind.Absolute, out var uri)
+            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+            && !WebChapterImportService.IsBlockedUri(uri);
+    }
+
     private void OnCoreWebView2Ready()
     {
         var core = WebView.CoreWebView2;
@@ -102,10 +112,7 @@ public partial class BrowserImportWindow : Window
 
         core.NavigationStarting += (_, args) =>
         {
-            if (args.Uri != "about:blank" &&
-                (!Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri) ||
-                 (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
-                 WebChapterImportService.IsBlockedUri(uri)))
+            if (!IsAllowedNavigationUri(args.Uri))
             {
                 args.Cancel = true;
                 Dispatcher.UIThread.Post(() =>
@@ -124,6 +131,45 @@ public partial class BrowserImportWindow : Window
                 }
                 UpdateNavButtons();
             });
+        };
+
+        core.FrameNavigationStarting += (_, args) =>
+        {
+            if (!IsAllowedNavigationUri(args.Uri))
+            {
+                args.Cancel = true;
+            }
+        };
+
+        core.NewWindowRequested += (_, args) =>
+        {
+            args.Handled = true;
+            string targetUri = args.Uri;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (IsAllowedNavigationUri(targetUri))
+                {
+                    WebView.Navigate(targetUri);
+                }
+                else
+                {
+                    StatusText.Text = "บล็อกหน้าต่างป๊อปอัปหรือลิงก์ที่อาจไม่ปลอดภัย";
+                }
+            });
+        };
+
+        core.DownloadStarting += (_, args) =>
+        {
+            args.Cancel = true;
+            Dispatcher.UIThread.Post(() =>
+            {
+                StatusText.Text = "บล็อกการดาวน์โหลดไฟล์อัตโนมัติเพื่อความปลอดภัย";
+            });
+        };
+
+        core.PermissionRequested += (_, args) =>
+        {
+            args.State = CoreWebView2PermissionState.Deny;
         };
 
         core.NavigationCompleted += (_, args) =>

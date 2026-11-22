@@ -310,8 +310,9 @@ public class NewFeaturesTests : IDisposable
         Assert.True(server.IsRunning);
         Assert.True(server.Port > 0);
 
-        using var http = new System.Net.Http.HttpClient();
-        string translatedBody = await http.GetStringAsync(server.LocalUrl);
+        using var handler = new System.Net.Http.HttpClientHandler { UseCookies = true, CookieContainer = new System.Net.CookieContainer() };
+        using var http = new System.Net.Http.HttpClient(handler);
+        string translatedBody = await http.GetStringAsync(server.AuthenticatedLocalUrl);
         Assert.Contains("Wi-Fi Story", translatedBody);
         Assert.Contains("เนื้อหาสำหรับอ่านบนมือถือ", translatedBody);
         Assert.DoesNotContain("Original Wi-Fi text.", translatedBody);
@@ -651,8 +652,9 @@ public class NewFeaturesTests : IDisposable
                 customFontsDirectory: tempFontsDir);
             server.Start();
 
-            using var http = new System.Net.Http.HttpClient();
-            string html = await http.GetStringAsync(server.LocalUrl);
+            using var handler = new System.Net.Http.HttpClientHandler { UseCookies = true, CookieContainer = new System.Net.CookieContainer() };
+            using var http = new System.Net.Http.HttpClient(handler);
+            string html = await http.GetStringAsync(server.AuthenticatedLocalUrl);
             Assert.Contains("id=\"fontSelect\"", html);
             Assert.Contains("src: url('/fonts/0')", html);
 

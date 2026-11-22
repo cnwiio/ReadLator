@@ -195,10 +195,39 @@ public sealed class WebView2Host : NativeControlHost
         return JsonSerializer.Deserialize<string>(json) ?? string.Empty;
     }
 
+    internal const int MaxBrowserFetchChars = WebChapterImportService.MaxResponseBytes;
+
+    internal static bool IsValidWebMessage(string? messageSource, string? currentSource, string? rawJson)
+    {
+        if (string.IsNullOrEmpty(rawJson) || rawJson.Length > MaxBrowserFetchChars + 4096)
+        {
+            return false;
+        }
+        if (!Uri.TryCreate(messageSource, UriKind.Absolute, out var msgUri) ||
+            !Uri.TryCreate(currentSource, UriKind.Absolute, out var curUri))
+        {
+            return false;
+        }
+        if ((msgUri.Scheme != Uri.UriSchemeHttp && msgUri.Scheme != Uri.UriSchemeHttps) ||
+            WebChapterImportService.IsBlockedUri(msgUri) ||
+            WebChapterImportService.IsBlockedUri(curUri))
+        {
+            return false;
+        }
+        return string.Equals(msgUri.Scheme, curUri.Scheme, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(msgUri.Host, curUri.Host, StringComparison.OrdinalIgnoreCase)
+            && msgUri.Port == curUri.Port;
+    }
+
     private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         try
         {
+            if (!IsValidWebMessage(e.Source, _controller?.CoreWebView2?.Source, e.WebMessageAsJson))
+            {
+                return;
+            }
+
             using var doc = JsonDocument.Parse(e.WebMessageAsJson);
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return;
             if (!doc.RootElement.TryGetProperty("__ntFetchId", out var idProp) || idProp.ValueKind != JsonValueKind.String) return;
@@ -209,6 +238,10 @@ public sealed class WebView2Host : NativeControlHost
             string? html = doc.RootElement.TryGetProperty("html", out var htmlProp) && htmlProp.ValueKind == JsonValueKind.String
                 ? htmlProp.GetString()
                 : null;
+            if (html != null && html.Length > MaxBrowserFetchChars)
+            {
+                html = null;
+            }
             tcs.TrySetResult(html);
         }
         catch
@@ -253,8 +286,31 @@ public sealed class WebView2Host : NativeControlHost
                 const __ntId = {escapedId};
                 (async () => {{
                     try {{
-                        const r = await fetch({escapedUrl}, {{ credentials: 'include' }});
-                        const html = r.ok ? await r.text() : null;
+                        const origin = location.origin;
+                        let nextUrl = {escapedUrl};
+                        let resp = null;
+                        for (let hop = 0; hop <= 3; hop++) {{
+                            resp = await fetch(nextUrl, {{ credentials: 'include', redirect: 'manual' }});
+                            if (resp.type === 'opaqueredirect' || (resp.status >= 300 && resp.status < 400)) {{
+                                const loc = resp.headers.get('location');
+                                if (!loc || hop === 3) {{ resp = null; break; }}
+                                const resolved = new URL(loc, nextUrl);
+                                if (resolved.origin !== origin) {{ resp = null; break; }}
+                                nextUrl = resolved.href;
+                                continue;
+                            }}
+                            break;
+                        }}
+                        let html = null;
+                        if (resp && resp.ok) {{
+                            const cl = parseInt(resp.headers.get('content-length') || '0', 10);
+                            if (!Number.isFinite(cl) || cl <= {MaxBrowserFetchChars}) {{
+                                const text = await resp.text();
+                                if (text.length <= {MaxBrowserFetchChars}) {{
+                                    html = text;
+                                }}
+                            }}
+                        }}
                         window.chrome.webview.postMessage({{ __ntFetchId: __ntId, html }});
                     }} catch {{
                         try {{ window.chrome.webview.postMessage({{ __ntFetchId: __ntId, html: null }}); }} catch {{}}

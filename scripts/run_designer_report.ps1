@@ -301,7 +301,7 @@ try {
     $md.Add("<summary>ข้อมูลเทคนิคสำหรับนักพัฒนา (คลิกเพื่อดูรายละเอียด)</summary>")
     $md.Add("")
     $md.Add("- Test Assembly: Release (``net10.0``) — ผ่าน ``$passedTests/$totalTests`` (ไม่ผ่าน ``$failedTests``)")
-    $md.Add("- Verification Suites: ``AuditMustFixVerificationTests``, ``AuditShouldFixVerificationTests``, ``AuditProOptVerificationTests``, ``TtftAndReasoningTests``, ``Wave1CrashAndDataLossTests``, ``DesignerLiveBenchmarkTests``")
+    $md.Add("- Verification Suites: ``AuditMustFixVerificationTests``, ``AuditShouldFixVerificationTests``, ``AuditProOptVerificationTests``, ``TtftAndReasoningTests``, ``Wave1CrashAndDataLossTests``, ``Wave2SecurityTests``, ``DesignerLiveBenchmarkTests``")
     $md.Add("")
     $md.Add("</details>")
 
