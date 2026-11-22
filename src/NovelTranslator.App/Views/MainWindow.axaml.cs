@@ -56,7 +56,60 @@ public partial class MainWindow : Window
     private readonly List<InputElement> _mmbCursorOverrides = new();
     private IPointer? _mmbCapturedPointer;
 
-    private bool _isClosingAfterFlush;
+    private enum CloseFlushState
+    {
+        None,
+        Flushing,
+        ReadyToClose
+    }
+
+    internal sealed class CloseFlushCoordinator
+    {
+        private CloseFlushState _state = CloseFlushState.None;
+
+        public async Task<bool> HandleClosingAsync(
+            bool hasPendingWork,
+            Func<Task> prepareAsync,
+            Action closeWindow,
+            Action stopWifi)
+        {
+            if (_state == CloseFlushState.Flushing)
+            {
+                return true;
+            }
+
+            if (_state == CloseFlushState.None && hasPendingWork)
+            {
+                _state = CloseFlushState.Flushing;
+                try
+                {
+                    await prepareAsync();
+                }
+                catch (Exception ex)
+                {
+                    App.LogUnhandledException("MainWindow.OnClosing.PrepareForClose", ex);
+                }
+                finally
+                {
+                    _state = CloseFlushState.ReadyToClose;
+                }
+                closeWindow();
+                return true;
+            }
+
+            try
+            {
+                stopWifi();
+            }
+            catch (Exception ex)
+            {
+                App.LogUnhandledException("MainWindow.OnClosing.StopWifiServer", ex);
+            }
+            return false;
+        }
+    }
+
+    private readonly CloseFlushCoordinator _closeCoordinator = new();
 
     public MainWindow()
     {
@@ -67,15 +120,24 @@ public partial class MainWindow : Window
 
     protected override async void OnClosing(WindowClosingEventArgs e)
     {
-        if (!_isClosingAfterFlush && ViewModel is { HasPendingCloseWork: true })
+        try
         {
-            e.Cancel = true;
-            _isClosingAfterFlush = true;
-            await ViewModel.PrepareForCloseAsync();
-            Close();
-            return;
+            var vm = ViewModel;
+            bool shouldCancel = await _closeCoordinator.HandleClosingAsync(
+                vm is { HasPendingCloseWork: true },
+                () => vm != null ? vm.PrepareForCloseAsync() : Task.CompletedTask,
+                Close,
+                () => vm?.StopWifiServer());
+            if (shouldCancel)
+            {
+                e.Cancel = true;
+                return;
+            }
         }
-        ViewModel?.StopWifiServer();
+        catch (Exception ex)
+        {
+            App.LogUnhandledException("MainWindow.OnClosing", ex);
+        }
         base.OnClosing(e);
     }
 
@@ -487,11 +549,18 @@ public partial class MainWindow : Window
 
             copyBtn.Click += async (_, _) =>
             {
-                var topLevel = GetTopLevel(dialog);
-                if (topLevel?.Clipboard != null)
+                try
                 {
-                    await topLevel.Clipboard.SetTextAsync(server.LanUrl);
-                    copyBtn.Content = "คัดลอกแล้ว ✓";
+                    var topLevel = GetTopLevel(dialog);
+                    if (topLevel?.Clipboard != null)
+                    {
+                        await topLevel.Clipboard.SetTextAsync(server.LanUrl);
+                        copyBtn.Content = "คัดลอกแล้ว ✓";
+                    }
+                }
+                catch (Exception ex)
+                {
+                    App.LogUnhandledException("WifiDialog.Copy", ex);
                 }
             };
             stopBtn.Click += (_, _) =>
@@ -560,10 +629,17 @@ public partial class MainWindow : Window
 
         ViewModel.RequestCopyToClipboard = async (text) =>
         {
-            var topLevel = GetTopLevel(this);
-            if (topLevel?.Clipboard != null)
+            try
             {
-                await topLevel.Clipboard.SetTextAsync(text);
+                var topLevel = GetTopLevel(this);
+                if (topLevel?.Clipboard != null)
+                {
+                    await topLevel.Clipboard.SetTextAsync(text);
+                }
+            }
+            catch (Exception ex)
+            {
+                App.LogUnhandledException("MainWindow.CopyToClipboard", ex);
             }
         };
 
@@ -591,11 +667,18 @@ public partial class MainWindow : Window
 
             copyBtn.Click += async (_, _) =>
             {
-                var topLevel = GetTopLevel(dialog);
-                if (topLevel?.Clipboard != null)
+                try
                 {
-                    await topLevel.Clipboard.SetTextAsync(errorDetails);
-                    copyBtn.Content = "คัดลอกเรียบร้อย ✓";
+                    var topLevel = GetTopLevel(dialog);
+                    if (topLevel?.Clipboard != null)
+                    {
+                        await topLevel.Clipboard.SetTextAsync(errorDetails);
+                        copyBtn.Content = "คัดลอกเรียบร้อย ✓";
+                    }
+                }
+                catch (Exception ex)
+                {
+                    App.LogUnhandledException("ErrorDialog.Copy", ex);
                 }
             };
             closeBtn.Click += (_, _) => dialog.Close();
@@ -868,29 +951,57 @@ public partial class MainWindow : Window
     private async void OnContextInsertChapterBeforeClicked(object? sender, RoutedEventArgs e)
     {
         if (ViewModel == null || ViewModel.IsTranslating) return;
-        var target = sender is MenuItem mi ? mi.DataContext as Chapter : null;
-        await ViewModel.InsertChapterBeforeAsync(target);
+        try
+        {
+            var target = sender is MenuItem mi ? mi.DataContext as Chapter : null;
+            await ViewModel.InsertChapterBeforeAsync(target);
+        }
+        catch (Exception ex)
+        {
+            App.LogUnhandledException("MainWindow.InsertChapterBefore", ex);
+        }
     }
 
     private async void OnContextInsertChapterAfterClicked(object? sender, RoutedEventArgs e)
     {
         if (ViewModel == null || ViewModel.IsTranslating) return;
-        var target = sender is MenuItem mi ? mi.DataContext as Chapter : null;
-        await ViewModel.InsertChapterAfterAsync(target);
+        try
+        {
+            var target = sender is MenuItem mi ? mi.DataContext as Chapter : null;
+            await ViewModel.InsertChapterAfterAsync(target);
+        }
+        catch (Exception ex)
+        {
+            App.LogUnhandledException("MainWindow.InsertChapterAfter", ex);
+        }
     }
 
     private async void OnContextTranslateChapterClicked(object? sender, RoutedEventArgs e)
     {
         if (ViewModel == null || ViewModel.IsTranslating) return;
-        EnsureSingleContextTarget(sender);
-        await ViewModel.StartTranslationAsync();
+        try
+        {
+            EnsureSingleContextTarget(sender);
+            await ViewModel.StartTranslationAsync();
+        }
+        catch (Exception ex)
+        {
+            App.LogUnhandledException("MainWindow.ContextTranslate", ex);
+        }
     }
 
     private async void OnContextRetranslateChapterClicked(object? sender, RoutedEventArgs e)
     {
         if (ViewModel == null || ViewModel.IsTranslating) return;
-        EnsureSingleContextTarget(sender);
-        await ViewModel.RetranslateAllAsync();
+        try
+        {
+            EnsureSingleContextTarget(sender);
+            await ViewModel.RetranslateAllAsync();
+        }
+        catch (Exception ex)
+        {
+            App.LogUnhandledException("MainWindow.ContextRetranslate", ex);
+        }
     }
 
     private void EnsureSingleContextTarget(object? sender)
@@ -917,15 +1028,14 @@ public partial class MainWindow : Window
     {
         if (e.Property == Visual.IsVisibleProperty && sender is TextBox tb && tb.IsVisible)
         {
-            Dispatcher.UIThread.Post(async () =>
+            Dispatcher.UIThread.Post(() =>
             {
-                await Task.Delay(30);
-                if (tb.IsVisible)
+                if (tb.IsVisible && tb.IsAttachedToVisualTree())
                 {
                     tb.Focus();
                     tb.SelectAll();
                 }
-            }, DispatcherPriority.Input);
+            }, DispatcherPriority.Render);
         }
     }
 
@@ -933,16 +1043,23 @@ public partial class MainWindow : Window
     {
         if (sender is TextBox tb && tb.DataContext is Chapter chapter && ViewModel != null)
         {
-            if (e.Key == Key.Enter)
+            try
             {
-                e.Handled = true;
-                await ViewModel.CommitRenameChapterAsync(chapter);
+                if (e.Key == Key.Enter)
+                {
+                    e.Handled = true;
+                    await ViewModel.CommitRenameChapterAsync(chapter);
+                }
+                else if (e.Key == Key.Escape)
+                {
+                    e.Handled = true;
+                    ViewModel.CancelRenameChapter(chapter);
+                    ChapterListBox.Focus();
+                }
             }
-            else if (e.Key == Key.Escape)
+            catch (Exception ex)
             {
-                e.Handled = true;
-                ViewModel.CancelRenameChapter(chapter);
-                ChapterListBox.Focus();
+                App.LogUnhandledException("MainWindow.RenameKeyDown", ex);
             }
         }
     }
@@ -953,7 +1070,14 @@ public partial class MainWindow : Window
         {
             if (chapter.IsEditingTitle)
             {
-                await ViewModel.CommitRenameChapterAsync(chapter);
+                try
+                {
+                    await ViewModel.CommitRenameChapterAsync(chapter);
+                }
+                catch (Exception ex)
+                {
+                    App.LogUnhandledException("MainWindow.RenameLostFocus", ex);
+                }
             }
         }
     }
@@ -1066,7 +1190,16 @@ public partial class MainWindow : Window
     }
 
     private async void OnAddSelectedToGlossaryClicked(object? sender, RoutedEventArgs e)
-        => await AddSelectedOrOpenGlossaryAsync();
+    {
+        try
+        {
+            await AddSelectedOrOpenGlossaryAsync();
+        }
+        catch (Exception ex)
+        {
+            App.LogUnhandledException("MainWindow.AddSelectedToGlossary", ex);
+        }
+    }
 
     private async Task AddSelectedOrOpenGlossaryAsync()
     {
@@ -1657,28 +1790,35 @@ public partial class MainWindow : Window
 
     private async void OnWindowPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
-        if (_mmbActive && !_mmbLatched && e.InitialPressMouseButton == MouseButton.Middle)
+        try
         {
-            var elapsedMs = (DateTime.UtcNow - _mmbPressTimeUtc).TotalMilliseconds;
-            if (_mmbMovedBeyondDeadzone || elapsedMs > 250)
+            if (_mmbActive && !_mmbLatched && e.InitialPressMouseButton == MouseButton.Middle)
             {
-                StopMmbAutoScroll();
-            }
-            else
-            {
-                _mmbLatched = true;
-                if (_mmbCapturedPointer?.Captured == DragGhostCanvas)
+                var elapsedMs = (DateTime.UtcNow - _mmbPressTimeUtc).TotalMilliseconds;
+                if (_mmbMovedBeyondDeadzone || elapsedMs > 250)
                 {
-                    _mmbCapturedPointer.Capture(null);
+                    StopMmbAutoScroll();
                 }
-                _mmbCapturedPointer = null;
+                else
+                {
+                    _mmbLatched = true;
+                    if (_mmbCapturedPointer?.Captured == DragGhostCanvas)
+                    {
+                        _mmbCapturedPointer.Capture(null);
+                    }
+                    _mmbCapturedPointer = null;
+                }
+                e.Handled = true;
+                return;
             }
-            e.Handled = true;
-            return;
-        }
 
-        if (_draggedChapter == null) return;
-        await EndDrag(e);
+            if (_draggedChapter == null) return;
+            await EndDrag(e);
+        }
+        catch (Exception ex)
+        {
+            App.LogUnhandledException("MainWindow.PointerReleased", ex);
+        }
     }
 
     private async Task EndDrag(PointerReleasedEventArgs? e)

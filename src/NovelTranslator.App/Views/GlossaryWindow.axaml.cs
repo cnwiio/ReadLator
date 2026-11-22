@@ -40,7 +40,18 @@ public partial class GlossaryWindow : Window
                 _isSyncingSelection = false;
             }
         };
-        Loaded += async (_, _) => await viewModel.LoadEntriesAsync();
+        Loaded += async (_, _) =>
+        {
+            try
+            {
+                await viewModel.LoadEntriesAsync();
+            }
+            catch (Exception ex)
+            {
+                App.LogUnhandledException("GlossaryWindow.Loaded", ex);
+                viewModel.StatusMessage = $"โหลดคำศัพท์ไม่สำเร็จ · {ex.Message}";
+            }
+        };
     }
 
     private void OnGlossarySelectionChanged(object? sender, SelectionChangedEventArgs e)
@@ -86,7 +97,15 @@ public partial class GlossaryWindow : Window
         else if (e.Key == Key.Delete && ViewModel.CanDeleteSelected)
         {
             e.Handled = true;
-            await ViewModel.DeleteEntryAsync();
+            try
+            {
+                await ViewModel.DeleteEntryAsync();
+            }
+            catch (Exception ex)
+            {
+                App.LogUnhandledException("GlossaryWindow.DeleteKey", ex);
+                ViewModel.StatusMessage = $"ลบคำศัพท์ไม่สำเร็จ · {ex.Message}";
+            }
         }
     }
 
@@ -103,46 +122,69 @@ public partial class GlossaryWindow : Window
     private async void OnImportCsvClicked(object? sender, RoutedEventArgs e)
     {
         if (ViewModel == null) return;
-        var topLevel = GetTopLevel(this);
-        if (topLevel == null) return;
-
-        var files = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        try
         {
-            Title = "เลือกไฟล์ CSV สำหรับนำเข้า Glossary",
-            AllowMultiple = false,
-            FileTypeFilter = new[]
+            var topLevel = GetTopLevel(this);
+            if (topLevel == null) return;
+
+            var files = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                new FilePickerFileType("CSV Files") { Patterns = new[] { "*.csv" } }
-            }
-        });
+                Title = "เลือกไฟล์ CSV สำหรับนำเข้า Glossary",
+                AllowMultiple = false,
+                FileTypeFilter = new[]
+                {
+                    new FilePickerFileType("CSV Files") { Patterns = new[] { "*.csv" } }
+                }
+            });
 
-        if (files.Count > 0)
+            if (files.Count > 0)
+            {
+                string? path = files[0].TryGetLocalPath();
+                if (!string.IsNullOrWhiteSpace(path))
+                {
+                    await ViewModel.ImportCsvAsync(path);
+                }
+            }
+        }
+        catch (Exception ex)
         {
-            string path = files[0].Path.LocalPath;
-            await ViewModel.ImportCsvAsync(path);
+            App.LogUnhandledException("GlossaryWindow.ImportCsv", ex);
+            ViewModel.StatusMessage = $"นำเข้า CSV ไม่สำเร็จ · {ex.Message}";
         }
     }
 
     private async void OnExportCsvClicked(object? sender, RoutedEventArgs e)
     {
         if (ViewModel == null) return;
-        var topLevel = GetTopLevel(this);
-        if (topLevel == null) return;
-
-        var file = await topLevel.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        try
         {
-            Title = "บันทึกไฟล์ Glossary CSV",
-            DefaultExtension = "csv",
-            SuggestedFileName = "glossary.csv",
-            FileTypeChoices = new[]
+            var topLevel = GetTopLevel(this);
+            if (topLevel == null) return;
+
+            var file = await topLevel.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
             {
-                new FilePickerFileType("CSV Files") { Patterns = new[] { "*.csv" } }
-            }
-        });
+                Title = "บันทึกไฟล์ Glossary CSV",
+                DefaultExtension = "csv",
+                SuggestedFileName = "glossary.csv",
+                FileTypeChoices = new[]
+                {
+                    new FilePickerFileType("CSV Files") { Patterns = new[] { "*.csv" } }
+                }
+            });
 
-        if (file != null)
+            if (file != null)
+            {
+                string? path = file.TryGetLocalPath();
+                if (!string.IsNullOrWhiteSpace(path))
+                {
+                    ViewModel.ExportCsv(path);
+                }
+            }
+        }
+        catch (Exception ex)
         {
-            ViewModel.ExportCsv(file.Path.LocalPath);
+            App.LogUnhandledException("GlossaryWindow.ExportCsv", ex);
+            ViewModel.StatusMessage = $"ส่งออก CSV ไม่สำเร็จ · {ex.Message}";
         }
     }
 }

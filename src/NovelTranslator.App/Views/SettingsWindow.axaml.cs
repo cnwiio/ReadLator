@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using System.Text;
 using Avalonia.Controls;
@@ -142,26 +143,33 @@ public partial class SettingsWindow : Window
     private async void OnUploadFontClicked(object? sender, RoutedEventArgs e)
     {
         if (ViewModel == null) return;
-        var topLevel = GetTopLevel(this);
-        if (topLevel == null) return;
-
-        var files = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        try
         {
-            Title = "เลือกไฟล์ฟอนต์ (.ttf หรือ .otf)",
-            AllowMultiple = true,
-            FileTypeFilter = new[]
-            {
-                new FilePickerFileType("Font Files") { Patterns = new[] { "*.ttf", "*.otf" } }
-            }
-        });
+            var topLevel = GetTopLevel(this);
+            if (topLevel == null) return;
 
-        foreach (var file in files)
-        {
-            string? path = file.TryGetLocalPath();
-            if (!string.IsNullOrWhiteSpace(path))
+            var files = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                ViewModel.AddCustomFontFromFile(path);
+                Title = "เลือกไฟล์ฟอนต์ (.ttf หรือ .otf)",
+                AllowMultiple = true,
+                FileTypeFilter = new[]
+                {
+                    new FilePickerFileType("Font Files") { Patterns = new[] { "*.ttf", "*.otf" } }
+                }
+            });
+
+            foreach (var file in files)
+            {
+                string? path = file.TryGetLocalPath();
+                if (!string.IsNullOrWhiteSpace(path))
+                {
+                    ViewModel.AddCustomFontFromFile(path);
+                }
             }
+        }
+        catch (Exception ex)
+        {
+            App.LogUnhandledException("SettingsWindow.UploadFont", ex);
         }
     }
 }

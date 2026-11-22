@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NovelTranslator.Core.Data;
@@ -15,6 +17,7 @@ public partial class EditorViewModel : ObservableObject
 {
     private readonly NovelRepository _repository;
     private readonly object _activeGlossaryLock = new();
+    private int _glossaryRefreshVersion;
     private bool _isSyncingParagraphs;
     public bool IsUpdatingFromParagraph { get; private set; }
 
@@ -49,7 +52,18 @@ public partial class EditorViewModel : ObservableObject
             var tParagraphs = SplitParagraphs(translatedText, preserveEmptySlots: true);
 
             int maxCount = Math.Max(sParagraphs.Count, tParagraphs.Count);
-            var glossaryList = glossary?.ToList() ?? ActiveGlossary.ToList();
+            List<GlossaryEntry> glossaryList;
+            if (glossary != null)
+            {
+                glossaryList = glossary.ToList();
+            }
+            else
+            {
+                lock (_activeGlossaryLock)
+                {
+                    glossaryList = ActiveGlossary.ToList();
+                }
+            }
 
             ParagraphPairs.Clear();
             for (int i = 0; i < maxCount; i++)
@@ -141,15 +155,53 @@ public partial class EditorViewModel : ObservableObject
 
     public async Task RefreshActiveGlossaryAsync(long storyId, string sourceText)
     {
-        var all = await _repository.GetGlossaryByStoryAsync(storyId);
-        var matched = GlossaryService.FindMatchingEntries(sourceText, all);
-        lock (_activeGlossaryLock)
+        int version = Interlocked.Increment(ref _glossaryRefreshVersion);
+        try
         {
-            ActiveGlossary.Clear();
-            foreach (var m in matched)
+            var all = await _repository.GetGlossaryByStoryAsync(storyId);
+            var matched = await Task.Run(() => GlossaryService.FindMatchingEntries(sourceText, all));
+            if (version != Volatile.Read(ref _glossaryRefreshVersion)) return;
+
+            void ApplyGlossaryOnUi()
             {
-                ActiveGlossary.Add(m);
+                if (version != Volatile.Read(ref _glossaryRefreshVersion)) return;
+                lock (_activeGlossaryLock)
+                {
+                    ActiveGlossary.Clear();
+                    foreach (var m in matched)
+                    {
+                        ActiveGlossary.Add(m);
+                    }
+                }
+
+                if (IsParagraphMode && ParagraphPairs.Count > 0)
+                {
+                    foreach (var pair in ParagraphPairs)
+                    {
+                        pair.MatchedGlossary.Clear();
+                        if (matched.Count > 0 && !string.IsNullOrWhiteSpace(pair.SourceText))
+                        {
+                            foreach (var g in GlossaryService.FindMatchingEntries(pair.SourceText, matched))
+                            {
+                                pair.MatchedGlossary.Add(g);
+                            }
+                        }
+                    }
+                }
             }
+
+            if (Avalonia.Application.Current != null && !Dispatcher.UIThread.CheckAccess())
+            {
+                await Dispatcher.UIThread.InvokeAsync(ApplyGlossaryOnUi);
+            }
+            else
+            {
+                ApplyGlossaryOnUi();
+            }
+        }
+        catch
+        {
+            // Best-effort glossary panel refresh; never crash background ticks or story switches.
         }
     }
 }

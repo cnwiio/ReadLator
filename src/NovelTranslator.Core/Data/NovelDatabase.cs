@@ -6,6 +6,7 @@ namespace NovelTranslator.Core.Data;
 
 public class NovelDatabase
 {
+    private readonly string _dbPath;
     private readonly string _connectionString;
 
     public NovelDatabase(string? dbPath = null)
@@ -20,7 +21,12 @@ public class NovelDatabase
             }
             dbPath = Path.Combine(folder, "novels.db");
         }
-        _connectionString = $"Data Source={dbPath};Foreign Keys=True";
+        _dbPath = dbPath;
+        _connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = _dbPath,
+            ForeignKeys = true
+        }.ToString();
     }
 
     public SqliteConnection CreateConnection()
@@ -151,17 +157,71 @@ public class NovelDatabase
 
     public void BackupTo(string destinationPath)
     {
+        string destConnStr = new SqliteConnectionStringBuilder
+        {
+            DataSource = destinationPath,
+            Pooling = false
+        }.ToString();
         using var sourceConn = CreateConnection();
-        using var destConn = new SqliteConnection($"Data Source={destinationPath}");
+        using var destConn = new SqliteConnection(destConnStr);
         destConn.Open();
         sourceConn.BackupDatabase(destConn);
     }
 
     public void RestoreFrom(string sourceBackupPath)
     {
-        using (var sourceConn = new SqliteConnection($"Data Source={sourceBackupPath}"))
+        if (string.IsNullOrWhiteSpace(sourceBackupPath) || !File.Exists(sourceBackupPath))
+        {
+            throw new FileNotFoundException("ไม่พบไฟล์ฐานข้อมูลสำรองที่ระบุ", sourceBackupPath);
+        }
+
+        string sourceConnStr = new SqliteConnectionStringBuilder
+        {
+            DataSource = sourceBackupPath,
+            Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false
+        }.ToString();
+
+        using (var sourceConn = new SqliteConnection(sourceConnStr))
         {
             sourceConn.Open();
+
+            using (var integrityCmd = sourceConn.CreateCommand())
+            {
+                integrityCmd.CommandText = "PRAGMA integrity_check;";
+                var integrityResult = integrityCmd.ExecuteScalar()?.ToString();
+                if (!string.Equals(integrityResult, "ok", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException("ไฟล์สำรองเสียหาย (PRAGMA integrity_check ไม่ผ่าน)");
+                }
+            }
+
+            using (var schemaCmd = sourceConn.CreateCommand())
+            {
+                schemaCmd.CommandText = @"
+                    SELECT COUNT(*) FROM sqlite_master
+                    WHERE type = 'table' AND name IN ('Stories', 'Chapters', 'ChapterChunks', 'GlossaryEntries');";
+                long tableCount = Convert.ToInt64(schemaCmd.ExecuteScalar() ?? 0L);
+                if (tableCount < 4)
+                {
+                    throw new InvalidDataException("ไฟล์สำรองไม่ใช่ฐานข้อมูล ReadLator ที่สมบูรณ์");
+                }
+            }
+
+            // สำรองไฟล์ปัจจุบันแบบปลอดภัยก่อนเขียนทับ
+            if (File.Exists(_dbPath))
+            {
+                try
+                {
+                    string safetyPath = _dbPath + ".pre-restore.bak";
+                    BackupTo(safetyPath);
+                }
+                catch
+                {
+                    // best-effort pre-restore safety snapshot
+                }
+            }
+
             using var destConn = CreateConnection();
             sourceConn.BackupDatabase(destConn);
         }

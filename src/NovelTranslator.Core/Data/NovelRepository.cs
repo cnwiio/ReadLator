@@ -115,10 +115,18 @@ public class NovelRepository
         await conn.ExecuteAsync(sql, chapter);
     }
 
+    public async Task UpdateChapterTitleAsync(long chapterId, string title)
+    {
+        using var conn = _database.CreateConnection();
+        await conn.ExecuteAsync(
+            "UPDATE Chapters SET Title = @Title, UpdatedAt = @UpdatedAt WHERE Id = @Id",
+            new { Id = chapterId, Title = title, UpdatedAt = DateTime.UtcNow });
+    }
+
     public async Task UpdateChapterOrdinalsAsync(IEnumerable<(long Id, int Ordinal)> ordinals)
     {
         using var conn = _database.CreateConnection();
-        using var transaction = conn.BeginTransaction();
+        using var transaction = conn.BeginTransaction(deferred: false);
         foreach (var (id, ord) in ordinals)
         {
             await conn.ExecuteAsync(
@@ -138,7 +146,7 @@ public class NovelRepository
     public async Task<long> RestoreChapterWithChunksAsync(Chapter chapter, IEnumerable<ChapterChunk> chunks)
     {
         using var conn = _database.CreateConnection();
-        using var transaction = conn.BeginTransaction();
+        using var transaction = conn.BeginTransaction(deferred: false);
 
         const string insertChapterSql = @"
             INSERT INTO Chapters (StoryId, Ordinal, Title, OriginalText, TranslatedText, Status, UpdatedAt)
@@ -182,7 +190,7 @@ public class NovelRepository
     public async Task SaveChunksAsync(long chapterId, List<string> chunkTexts, bool forceReset = false)
     {
         using var conn = _database.CreateConnection();
-        using var transaction = conn.BeginTransaction();
+        using var transaction = conn.BeginTransaction(deferred: false);
 
         // ดึง chunks เดิมของตอนนี้มาตรวจสอบว่ามีส่วนใดที่แปลเสร็จแล้วบ้าง
         var existingChunks = (await conn.QueryAsync<ChapterChunk>(
@@ -260,7 +268,7 @@ public class NovelRepository
         ChapterStatus chapterStatus)
     {
         using var conn = _database.CreateConnection();
-        using var transaction = conn.BeginTransaction();
+        using var transaction = conn.BeginTransaction(deferred: false);
 
         const string chunkSql = @"
             UPDATE ChapterChunks
@@ -335,7 +343,7 @@ public class NovelRepository
         if (idList.Count == 0) return;
 
         using var conn = _database.CreateConnection();
-        using var transaction = conn.BeginTransaction();
+        using var transaction = conn.BeginTransaction(deferred: false);
         await conn.ExecuteAsync(
             "DELETE FROM GlossaryEntries WHERE Id = @Id",
             idList.Select(id => new { Id = id }),
@@ -356,7 +364,7 @@ public class NovelRepository
         try
         {
             using var conn = _database.CreateConnection();
-            using var transaction = conn.BeginTransaction();
+            using var transaction = conn.BeginTransaction(deferred: false);
 
             var existingByStory = new Dictionary<long, HashSet<string>>();
             foreach (var storyId in entryList.Select(e => e.StoryId).Distinct())
@@ -404,7 +412,7 @@ public class NovelRepository
     public async Task ReplaceTranslatedTextInChapterAndChunksAsync(Chapter chapter, string searchText, string replaceText)
     {
         using var conn = _database.CreateConnection();
-        using var transaction = conn.BeginTransaction();
+        using var transaction = conn.BeginTransaction(deferred: false);
 
         chapter.UpdatedAt = DateTime.UtcNow;
         const string updateChapterSql = @"
@@ -446,7 +454,7 @@ public class NovelRepository
     public async Task SyncParagraphTranslationAsync(Chapter chapter, string oldParagraph, string newParagraph)
     {
         using var conn = _database.CreateConnection();
-        using var transaction = conn.BeginTransaction();
+        using var transaction = conn.BeginTransaction(deferred: false);
 
         chapter.UpdatedAt = DateTime.UtcNow;
         const string updateChapterSql = @"

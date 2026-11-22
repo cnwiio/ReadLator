@@ -69,7 +69,8 @@ public class TranslationPipeline
 
         int completedCount = chunks.Count(c => c.IsCompleted && !string.IsNullOrWhiteSpace(c.TranslatedText));
         bool isContiguousPrefix = chunks.Take(completedCount).All(c => c.IsCompleted && !string.IsNullOrWhiteSpace(c.TranslatedText));
-        bool preserveExistingTranslation = !forceRetranslate && (!needsResplit || isPureAppend) && completedCount > 0 && isContiguousPrefix && !string.IsNullOrWhiteSpace(chapter.TranslatedText);
+        bool hasUncompletedDrafts = !forceRetranslate && chunks.Any(c => !c.IsCompleted && !string.IsNullOrWhiteSpace(c.TranslatedText));
+        bool preserveExistingTranslation = !forceRetranslate && (!needsResplit || isPureAppend) && completedCount > 0 && isContiguousPrefix && !hasUncompletedDrafts && !string.IsNullOrWhiteSpace(chapter.TranslatedText);
         var appendedParts = new List<string>();
         if (preserveExistingTranslation)
         {
@@ -125,8 +126,9 @@ public class TranslationPipeline
         }
 
         string? initialPreviousTranslationContext = previousTranslationContext;
+        int incompleteCount = chunks.Count(c => !c.IsCompleted || string.IsNullOrWhiteSpace(c.TranslatedText));
         bool useTwoPassPolish = _settings.EnablePolishMode
-            && chunks.Count(c => !c.IsCompleted || string.IsNullOrWhiteSpace(c.TranslatedText)) >= 2;
+            && (incompleteCount >= 2 || hasUncompletedDrafts);
 
         Task? pendingSaveTask = null;
         try
@@ -510,6 +512,21 @@ public class TranslationPipeline
 
                 if (chunk.IsCompleted && !string.IsNullOrWhiteSpace(chunk.TranslatedText))
                 {
+                    previousSourceContext = GetLastParagraphs(chunk.SourceText, _settings.ContextParagraphCount);
+                    previousTranslationContext = GetLastParagraphs(chunk.TranslatedText, _settings.ContextParagraphCount);
+                    continue;
+                }
+
+                // กู้คืนร่างจาก Pass 1 ที่บันทึกไว้แล้วหลังโดนหยุด/ขัดจังหวะกลาง Pass 2 โดยไม่แปลซ้ำ
+                if (!string.IsNullOrWhiteSpace(chunk.TranslatedText))
+                {
+                    int reusedSlotIdx = -1;
+                    if (preserveExistingTranslation)
+                    {
+                        reusedSlotIdx = appendedParts.Count;
+                        appendedParts.Add(chunk.TranslatedText);
+                    }
+                    draftedItems.Add((i, reusedSlotIdx));
                     previousSourceContext = GetLastParagraphs(chunk.SourceText, _settings.ContextParagraphCount);
                     previousTranslationContext = GetLastParagraphs(chunk.TranslatedText, _settings.ContextParagraphCount);
                     continue;

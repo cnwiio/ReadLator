@@ -1,14 +1,17 @@
 using System;
+using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input;
 using Avalonia.Markup.Xaml;
-using Avalonia.VisualTree;
 using Avalonia.Media;
 using Avalonia.Styling;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using NovelTranslator.App.ViewModels;
 using NovelTranslator.App.Views;
 using NovelTranslator.Core.Data;
@@ -26,6 +29,7 @@ public partial class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
+        RegisterGlobalExceptionHandlers();
         var settings = AppSettings.Load();
         ApplyTheme(settings.ThemeMode);
         CustomFontRegistry.RegisterAllInstalledFonts();
@@ -173,5 +177,58 @@ public partial class App : Application
         }
 
         DeselectAndUnfocusTextBox(window, focused, onCleared);
+    }
+
+    private static int _globalHandlersRegistered;
+    private static readonly object CrashLogLock = new();
+
+    public static void RegisterGlobalExceptionHandlers()
+    {
+        if (Interlocked.Exchange(ref _globalHandlersRegistered, 1) != 0) return;
+
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            if (e.ExceptionObject is Exception ex)
+            {
+                LogUnhandledException("AppDomain.UnhandledException", ex);
+            }
+        };
+
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            LogUnhandledException("TaskScheduler.UnobservedTaskException", e.Exception);
+            e.SetObserved();
+        };
+
+        Dispatcher.UIThread.UnhandledException += (_, e) =>
+        {
+            LogUnhandledException("Dispatcher.UIThread.UnhandledException", e.Exception);
+            e.Handled = true;
+        };
+    }
+
+    public static void LogUnhandledException(string source, Exception ex, string? customLogPath = null)
+    {
+        try
+        {
+            string logPath = customLogPath ?? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "NovelTranslator",
+                "crash.log");
+            string? dir = Path.GetDirectoryName(logPath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+            string entry = $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}] [{source}] {ex}{Environment.NewLine}{new string('-', 60)}{Environment.NewLine}";
+            lock (CrashLogLock)
+            {
+                File.AppendAllText(logPath, entry);
+            }
+        }
+        catch
+        {
+            // Logging errors must never escalate into an unhandled exception
+        }
     }
 }

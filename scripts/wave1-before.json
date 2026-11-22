@@ -1,0 +1,40 @@
+﻿{
+    "Version":  "v7.18",
+    "TotalTests":  15,
+    "PassedTests":  0,
+    "FailedTests":  15,
+    "Outcomes":  {
+                     "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_04_MainWindowClosing_GuardsDoubleClickWhileFlushingAndHandlesException":  "Failed",
+                     "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_09_CancelBackgroundGlossaryAndStopTranslation_NoObjectDisposedException":  "Failed",
+                     "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_11_BatchTranslateOtherChapter_FlushesUnsavedEditsOnSelectedChapter":  "Failed",
+                     "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_10_ChapterTitleEditedDuringTranslation_PersistedToDatabase":  "Failed",
+                     "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_15_GlobalExceptionHandlers_LogToCrashFileWithoutCrashing":  "Failed",
+                     "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_13_UndoDeleteChapter_PreservesBufferAcrossStoriesAndResetsIsSelected":  "Failed",
+                     "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_14_RetranslateParagraphAndScanNewTerms_TrackCloseWorkLockChapterAndMarkSaved":  "Failed",
+                     "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_07_TranslationInTaskRun_DoesNotMutateUiChapterOffCallingThread":  "Failed",
+                     "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_03_RestoreFrom_RejectsMissingOrCorruptBackupWithoutWipingLiveDb":  "Failed",
+                     "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_06_AutoSaveAndInFlightSaves_TrackedForCloseAndFlushed":  "Failed",
+                     "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_08_RefreshActiveGlossary_ThreadSafeVersionedAndUpdatesParagraphBadges":  "Failed",
+                     "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_01_TwoPassPolishResume_NoDuplicationAndReusesDrafts":  "Failed",
+                     "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_05_RapidStorySwitch_HandlesDbErrorSafelyAndPreventsCrossStoryMixing":  "Failed",
+                     "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_12_PersistInterruptedChapterStatus_SwallowsDbErrorInsideCatchBlock":  "Failed",
+                     "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_02_ParallelSqliteTransactions_UseBeginImmediateWithoutSqliteBusy":  "Failed"
+                 },
+    "Errors":  {
+                   "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_04_MainWindowClosing_GuardsDoubleClickWhileFlushingAndHandlesException":  "Assert.NotNull() Failure: Value is null",
+                   "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_09_CancelBackgroundGlossaryAndStopTranslation_NoObjectDisposedException":  "Assert.False() Failure",
+                   "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_11_BatchTranslateOtherChapter_FlushesUnsavedEditsOnSelectedChapter":  "Assert.Equal() Failure: Strings differ",
+                   "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_10_ChapterTitleEditedDuringTranslation_PersistedToDatabase":  "Assert.Equal() Failure: Strings differ",
+                   "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_15_GlobalExceptionHandlers_LogToCrashFileWithoutCrashing":  "Assert.NotNull() Failure: Value is null",
+                   "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_13_UndoDeleteChapter_PreservesBufferAcrossStoriesAndResetsIsSelected":  "Assert.False() Failure",
+                   "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_14_RetranslateParagraphAndScanNewTerms_TrackCloseWorkLockChapterAndMarkSaved":  "Assert.NotNull() Failure: Value is null",
+                   "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_07_TranslationInTaskRun_DoesNotMutateUiChapterOffCallingThread":  "Assert.All() Failure: 6 out of 6 items in the collection did not pass.",
+                   "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_03_RestoreFrom_RejectsMissingOrCorruptBackupWithoutWipingLiveDb":  "Assert.ThrowsAny() Failure: No exception was thrown",
+                   "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_06_AutoSaveAndInFlightSaves_TrackedForCloseAndFlushed":  "Assert.NotNull() Failure: Value is null",
+                   "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_08_RefreshActiveGlossary_ThreadSafeVersionedAndUpdatesParagraphBadges":  "Assert.Contains() Failure: Filter not matched in collection",
+                   "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_01_TwoPassPolishResume_NoDuplicationAndReusesDrafts":  "Assert.Equal() Failure: Strings differ",
+                   "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_05_RapidStorySwitch_HandlesDbErrorSafelyAndPreventsCrossStoryMixing":  "Assert.NotNull() Failure: Value is null",
+                   "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_12_PersistInterruptedChapterStatus_SwallowsDbErrorInsideCatchBlock":  "Microsoft.Data.Sqlite.SqliteException : SQLite Error 19: \u0027simulated db lock during cancel recovery\u0027.",
+                   "NovelTranslator.Tests.Wave1CrashAndDataLossTests.Wave1_02_ParallelSqliteTransactions_UseBeginImmediateWithoutSqliteBusy":  "Assert.Contains() Failure: Sub-string not found"
+               }
+}

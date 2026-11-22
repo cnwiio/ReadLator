@@ -12,6 +12,7 @@ sealed class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        App.RegisterGlobalExceptionHandlers();
         VelopackApp.Build().Run();
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }
