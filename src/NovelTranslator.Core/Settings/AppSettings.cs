@@ -69,11 +69,14 @@ public class AppSettings
     };
 
     public static IReadOnlyList<string> GetAllEditorFonts(string? fontsDirectory = null)
+        => GetAllEditorFonts(CustomFontService.GetCustomFonts(fontsDirectory));
+
+    public static IReadOnlyList<string> GetAllEditorFonts(IReadOnlyList<CustomFontInfo> customFonts)
     {
         var list = new List<string>(DefaultEditorFonts);
         var seen = new HashSet<string>(DefaultEditorFonts, StringComparer.OrdinalIgnoreCase);
 
-        foreach (var custom in CustomFontService.GetCustomFonts(fontsDirectory))
+        foreach (var custom in customFonts)
         {
             if (seen.Add(custom.FamilyName))
             {
@@ -176,6 +179,7 @@ public class AppSettings
     public ShortkeysSettings Shortkeys { get; set; } = new();
     public long? LastSelectedStoryId { get; set; }
     public long? LastSelectedChapterId { get; set; }
+    public double SidebarWidth { get; set; } = 280.0;
     public bool HasCompletedFirstRun { get; set; } = false;
     public string OllamaKeepAlive { get; set; } = "15m";
 

@@ -26,14 +26,17 @@ public partial class ParagraphPairViewModel : ObservableObject
 
     public Func<ParagraphPairViewModel, Task>? OnRetranslateRequested { get; set; }
     public Action<ParagraphPairViewModel>? OnContentChanged { get; set; }
+    public Action<ParagraphPairViewModel, bool>? OnContentFieldChanged { get; set; }
 
     partial void OnSourceTextChanged(string value)
     {
+        OnContentFieldChanged?.Invoke(this, true);
         OnContentChanged?.Invoke(this);
     }
 
     partial void OnTranslatedTextChanged(string value)
     {
+        OnContentFieldChanged?.Invoke(this, false);
         OnContentChanged?.Invoke(this);
     }
 

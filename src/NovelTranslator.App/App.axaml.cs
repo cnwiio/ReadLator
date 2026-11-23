@@ -12,6 +12,7 @@ using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using NovelTranslator.App.Controls;
 using NovelTranslator.App.ViewModels;
 using NovelTranslator.App.Views;
 using NovelTranslator.Core.Data;
@@ -32,7 +33,6 @@ public partial class App : Application
         RegisterGlobalExceptionHandlers();
         var settings = AppSettings.Load();
         ApplyTheme(settings.ThemeMode);
-        CustomFontRegistry.RegisterAllInstalledFonts();
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
@@ -51,32 +51,68 @@ public partial class App : Application
         SplashWindow splash,
         AppSettings settings)
     {
-        // Let Avalonia paint the splash window before running heavy initialization
-        await Task.Delay(20);
+        bool splashClosed = false;
+        void OnSplashClosed(object? _, EventArgs __) => splashClosed = true;
+        splash.Closed += OnSplashClosed;
+
+        // Let Avalonia render the splash frame before running initialization work
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+        if (splashClosed) return;
+
+        MainViewModel? viewModel = null;
+        MainWindow? mainWindow = null;
 
         try
         {
-            splash.SetStatus("กำลังเชื่อมต่อฐานข้อมูล...");
-            var database = await Task.Run(() =>
+            splash.SetStatus("กำลังเชื่อมต่อฐานข้อมูลและเตรียมฟอนต์...");
+            var (database, preloadedFonts) = await Task.Run(() =>
             {
+                WebView2Host.CleanupStaleTempUserDataFolders();
                 var db = new NovelDatabase();
                 db.Initialize();
-                return db;
+                var fonts = CustomFontService.GetCustomFonts();
+                return (db, fonts);
             });
+
+            if (splashClosed) return;
+
+            CustomFontRegistry.RegisterAllInstalledFonts(preloadedFonts);
 
             splash.SetStatus("กำลังเตรียมหน้าต่างหลัก...");
             await Task.Yield();
-            var viewModel = new MainViewModel(settings, database, deferInitialLoad: true);
-            var mainWindow = new MainWindow { DataContext = viewModel };
+            if (splashClosed) return;
+
+            viewModel = new MainViewModel(settings, database, deferInitialLoad: true, preloadedCustomFonts: preloadedFonts);
+            mainWindow = new MainWindow { DataContext = viewModel };
 
             splash.SetStatus("กำลังโหลดรายการนิยาย...");
             await viewModel.LoadInitialDataAsync();
+            if (splashClosed)
+            {
+                await viewModel.PrepareForCloseAsync();
+                return;
+            }
 
             desktop.MainWindow = mainWindow;
             mainWindow.Show();
+            splash.Closed -= OnSplashClosed;
             splash.Close();
+            splashClosed = true;
+        }
+        catch (Exception ex)
+        {
+            splash.Closed -= OnSplashClosed;
+            LogUnhandledException("App.Startup", ex);
+            if (!splashClosed)
+            {
+                splash.ShowError($"ไม่สามารถเริ่มโปรแกรมได้:\n{ex.Message}");
+            }
+            return;
+        }
 
-            if (!settings.HasCompletedFirstRun && string.IsNullOrWhiteSpace(settings.ApiKey))
+        if (!settings.HasCompletedFirstRun && string.IsNullOrWhiteSpace(settings.ApiKey))
+        {
+            try
             {
                 var firstRun = new FirstRunWindow(settings);
                 await firstRun.ShowDialog(mainWindow);
@@ -85,10 +121,10 @@ public partial class App : Application
                     viewModel.ReloadSettings();
                 }
             }
-        }
-        catch (Exception ex)
-        {
-            splash.ShowError($"ไม่สามารถเริ่มโปรแกรมได้:\n{ex.Message}");
+            catch (Exception ex)
+            {
+                LogUnhandledException("App.FirstRunSetup", ex);
+            }
         }
     }
 

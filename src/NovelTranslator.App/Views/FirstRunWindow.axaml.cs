@@ -1,3 +1,4 @@
+using System;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -33,6 +34,35 @@ public partial class FirstRunWindow : Window
         if (!string.IsNullOrEmpty(cleanInitialKey)) ApiKeyBox.Text = cleanInitialKey;
         if (!string.IsNullOrWhiteSpace(settings.ModelName)) ModelBox.Text = settings.ModelName;
         _isInitializing = false;
+
+        KeyDown += OnWindowKeyDown;
+    }
+
+    internal static bool IsValidBaseUrl(string? rawUrl)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl)) return false;
+        return Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out var uri)
+            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+    }
+
+    private void OnWindowKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            OnSkipClicked(this, new RoutedEventArgs());
+        }
+        else if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None)
+        {
+            e.Handled = true;
+            OnSaveClicked(this, new RoutedEventArgs());
+        }
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        KeyDown -= OnWindowKeyDown;
+        base.OnClosed(e);
     }
 
     private void OnTitleBarPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -76,10 +106,10 @@ public partial class FirstRunWindow : Window
             _ => BackendType.Ollama
         };
 
-        if (string.IsNullOrWhiteSpace(baseUrl))
+        if (!IsValidBaseUrl(baseUrl))
         {
             StatusText.IsVisible = true;
-            StatusText.Text = "กรุณากรอก Base URL";
+            StatusText.Text = "Base URL ต้องขึ้นต้นด้วย http:// หรือ https:// และเป็นรูปแบบ URL ที่ถูกต้อง";
             return;
         }
 
@@ -105,15 +135,31 @@ public partial class FirstRunWindow : Window
             _settings.ModelName = model;
         }
         _settings.HasCompletedFirstRun = true;
-        _settings.Save();
-        SettingsUpdated = true;
-        Close();
+        try
+        {
+            _settings.Save();
+            SettingsUpdated = true;
+            Close();
+        }
+        catch (Exception ex)
+        {
+            App.LogUnhandledException("FirstRunWindow.Save", ex);
+            StatusText.IsVisible = true;
+            StatusText.Text = $"บันทึกการตั้งค่าไม่สำเร็จ: {ex.Message}";
+        }
     }
 
     private void OnSkipClicked(object? sender, RoutedEventArgs e)
     {
         _settings.HasCompletedFirstRun = true;
-        _settings.Save();
+        try
+        {
+            _settings.Save();
+        }
+        catch (Exception ex)
+        {
+            App.LogUnhandledException("FirstRunWindow.Skip", ex);
+        }
         Close();
     }
 }

@@ -1,3 +1,4 @@
+using System;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -10,14 +11,7 @@ public partial class SearchReplaceWindow : Window
     public SearchReplaceWindow()
     {
         InitializeComponent();
-        KeyDown += (s, e) =>
-        {
-            if (e.Key == Key.Escape)
-            {
-                e.Handled = true;
-                Close();
-            }
-        };
+        KeyDown += OnWindowKeyDown;
     }
 
     public SearchReplaceWindow(SearchReplaceViewModel viewModel) : this()
@@ -26,9 +20,32 @@ public partial class SearchReplaceWindow : Window
         viewModel.RequestClose = Close;
     }
 
+    private void OnWindowKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            Close();
+        }
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        KeyDown -= OnWindowKeyDown;
+        if (DataContext is SearchReplaceViewModel vm)
+        {
+            vm.RequestClose = null;
+            vm.OnReplaceCompleted = null;
+        }
+        base.OnClosed(e);
+    }
+
     private void OnTitleBarPointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        BeginMoveDrag(e);
+        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            BeginMoveDrag(e);
+        }
     }
 
     private void OnCloseClicked(object? sender, RoutedEventArgs e)

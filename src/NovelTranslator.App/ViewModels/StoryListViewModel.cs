@@ -43,6 +43,9 @@ public partial class StoryListViewModel : ObservableObject
     [ObservableProperty]
     private double _storyProgressPercentage;
 
+    private int _cachedTotalCount;
+    private int _cachedDoneCount;
+
     public bool MatchesCurrentFilter(Chapter c)
     {
         if (c == null) return false;
@@ -87,14 +90,41 @@ public partial class StoryListViewModel : ObservableObject
     public void UpdateStoryProgress()
     {
         int total = Chapters.Count;
+        _cachedTotalCount = total;
         if (total == 0)
         {
+            _cachedDoneCount = 0;
             StoryProgressText = "0 / 0 ตอน (0%)";
             StoryProgressPercentage = 0;
             return;
         }
 
-        int done = Chapters.Count(c => c.Status is ChapterStatus.Translated or ChapterStatus.Edited);
+        _cachedDoneCount = Chapters.Count(c => c.Status is ChapterStatus.Translated or ChapterStatus.Edited);
+        ApplyStoryProgressValues(_cachedDoneCount, total);
+    }
+
+    public void UpdateStoryProgressForStatusTransition(ChapterStatus previousStatus, ChapterStatus newStatus)
+    {
+        int total = Chapters.Count;
+        if (_cachedTotalCount != total || total == 0)
+        {
+            UpdateStoryProgress();
+            return;
+        }
+
+        bool wasDone = previousStatus is ChapterStatus.Translated or ChapterStatus.Edited;
+        bool isDone = newStatus is ChapterStatus.Translated or ChapterStatus.Edited;
+        if (wasDone == isDone)
+        {
+            return;
+        }
+
+        _cachedDoneCount = Math.Clamp(_cachedDoneCount + (isDone ? 1 : -1), 0, total);
+        ApplyStoryProgressValues(_cachedDoneCount, total);
+    }
+
+    private void ApplyStoryProgressValues(int done, int total)
+    {
         double pct = Math.Round((double)done / total * 100, 0);
         StoryProgressPercentage = pct;
         StoryProgressText = $"แปลแล้ว {done} / {total} ตอน ({pct:0}%)";

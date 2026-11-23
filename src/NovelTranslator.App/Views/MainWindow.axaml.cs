@@ -1,12 +1,17 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Input;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
+using Avalonia.Data;
+using Avalonia.Data.Converters;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
@@ -23,10 +28,29 @@ using NovelTranslator.Core.Settings;
 
 namespace NovelTranslator.App.Views;
 
+public sealed class ChapterTitleTemplateConverter : IValueConverter
+{
+    public IDataTemplate? DisplayTemplate { get; set; }
+    public IDataTemplate? EditTemplate { get; set; }
+
+    public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+        => value is true ? EditTemplate : DisplayTemplate;
+
+    public object? ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+        => BindingOperations.DoNothing;
+}
+
 public partial class MainWindow : Window
 {
     private MainViewModel? ViewModel => DataContext as MainViewModel;
     private bool _isSyncingScroll;
+    private int _scrollSyncGeneration;
+    private ScrollViewer? _originalScrollViewer;
+    private ScrollViewer? _translatedScrollViewer;
+    private ScrollViewer? _chapterListScrollViewer;
+    private bool _autoScrollQueued;
+    private bool _isWindowClosed;
+    private double _lastSidebarWidth = 280.0;
 
     // สถานะสำหรับการ Drag & Drop จัดลำดับตอน
     private Chapter? _draggedChapter;
@@ -37,6 +61,9 @@ public partial class MainWindow : Window
     private Chapter? _targetChapter;
     private bool _dropAfter;
     private bool _isInternalSelectionSync;
+    private IPointer? _dragCapturedPointer;
+    private DispatcherTimer? _dragEdgeScrollTimer;
+    private int _dragEdgeScrollDirection;
     private readonly IBrush _dragIndicatorBrush = new SolidColorBrush(Color.Parse("#2563EB"));
     private string _glossarySelectedText = "";
 
@@ -48,12 +75,17 @@ public partial class MainWindow : Window
     private bool _mmbLatched;
     private bool _mmbMovedBeyondDeadzone;
     private DateTime _mmbPressTimeUtc;
+    private readonly Stopwatch _mmbStopwatch = new();
     private DispatcherTimer? _mmbScrollTimer;
     private Cursor? _mmbCursorIdle;
     private Cursor? _mmbCursorUp;
     private Cursor? _mmbCursorDown;
     private Cursor? _activeMmbCursor;
-    private readonly List<InputElement> _mmbCursorOverrides = new();
+    private IBrush? _mmbAccentBrush;
+    private IBrush? _mmbBorderBrush;
+    private IBrush? _mmbMutedBrush;
+    private IBrush? _mmbPrimaryBrush;
+    private readonly List<(InputElement Element, Optional<Cursor?> PreviousLocalCursor)> _mmbCursorOverrides = new();
     private IPointer? _mmbCapturedPointer;
 
     private enum CloseFlushState
@@ -115,7 +147,12 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         Loaded += MainWindow_Loaded;
-        AddHandler(PointerPressedEvent, (_, e) => App.HandleOutsideTextBoxPointerPressed(this, e, () => GlossaryPopup.IsOpen = false), RoutingStrategies.Tunnel);
+        AddHandler(PointerPressedEvent, OnWindowOutsidePointerPressed, RoutingStrategies.Tunnel);
+    }
+
+    private void OnWindowOutsidePointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        App.HandleOutsideTextBoxPointerPressed(this, e, () => GlossaryPopup.IsOpen = false);
     }
 
     protected override async void OnClosing(WindowClosingEventArgs e)
@@ -123,6 +160,20 @@ public partial class MainWindow : Window
         try
         {
             var vm = ViewModel;
+            if (vm is { IsSidebarVisible: true } && MainLayoutGrid.ColumnDefinitions.Count > 0)
+            {
+                double currentW = MainLayoutGrid.ColumnDefinitions[0].ActualWidth;
+                if (currentW is >= 180.0 and <= 520.0)
+                {
+                    _lastSidebarWidth = Math.Round(currentW);
+                    if (Math.Abs(vm.Settings.SidebarWidth - _lastSidebarWidth) > 0.5)
+                    {
+                        vm.Settings.SidebarWidth = _lastSidebarWidth;
+                        vm.ScheduleSettingsSave();
+                    }
+                }
+            }
+
             bool shouldCancel = await _closeCoordinator.HandleClosingAsync(
                 vm is { HasPendingCloseWork: true },
                 () => vm != null ? vm.PrepareForCloseAsync() : Task.CompletedTask,
@@ -141,12 +192,99 @@ public partial class MainWindow : Window
         base.OnClosing(e);
     }
 
+    protected override void OnClosed(EventArgs e)
+    {
+        _isWindowClosed = true;
+        Loaded -= MainWindow_Loaded;
+        Deactivated -= OnWindowDeactivated;
+        RemoveHandler(PointerPressedEvent, OnWindowOutsidePointerPressed);
+        RemoveHandler(PointerPressedEvent, OnWindowPointerPressed);
+        RemoveHandler(PointerMovedEvent, OnWindowPointerMoved);
+        RemoveHandler(PointerReleasedEvent, OnWindowPointerReleased);
+        RemoveHandler(PointerWheelChangedEvent, OnWindowPointerWheelChanged);
+
+        OriginalTextBox.RemoveHandler(ScrollViewer.ScrollChangedEvent, OnOriginalScrollChanged);
+        TranslatedTextBox.RemoveHandler(ScrollViewer.ScrollChangedEvent, OnTranslatedScrollChanged);
+        OriginalTextBox.RemoveHandler(InputElement.PointerReleasedEvent, OnTextBoxPointerReleased);
+        TranslatedTextBox.RemoveHandler(InputElement.PointerReleasedEvent, OnTextBoxPointerReleased);
+        OriginalTextBox.RemoveHandler(InputElement.PointerPressedEvent, OnTextBoxPointerPressed);
+        TranslatedTextBox.RemoveHandler(InputElement.PointerPressedEvent, OnTextBoxPointerPressed);
+        OriginalTextBox.KeyUp -= OnTextBoxKeyUp;
+        TranslatedTextBox.KeyUp -= OnTextBoxKeyUp;
+        ChapterListBox.SelectionChanged -= OnChapterListBoxSelectionChanged;
+        ReadingScrollViewer.ScrollChanged -= OnReadingScrollChanged;
+
+        CancelActiveDrag();
+        StopMmbAutoScroll();
+        if (_mmbScrollTimer != null)
+        {
+            _mmbScrollTimer.Stop();
+            _mmbScrollTimer.Tick -= OnMmbScrollTimerTick;
+            _mmbScrollTimer = null;
+        }
+        if (_dragEdgeScrollTimer != null)
+        {
+            _dragEdgeScrollTimer.Stop();
+            _dragEdgeScrollTimer.Tick -= OnDragEdgeScrollTimerTick;
+            _dragEdgeScrollTimer = null;
+        }
+
+        _mmbCursorIdle?.Dispose();
+        _mmbCursorIdle = null;
+        _mmbCursorUp?.Dispose();
+        _mmbCursorUp = null;
+        _mmbCursorDown?.Dispose();
+        _mmbCursorDown = null;
+        _originalScrollViewer = null;
+        _translatedScrollViewer = null;
+        _chapterListScrollViewer = null;
+
+        if (ViewModel != null)
+        {
+            ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
+            ViewModel.RequestToggleFullScreen = null;
+            ViewModel.RequestOpenSettings = null;
+            ViewModel.RequestOpenGlossary = null;
+            ViewModel.RequestAddSelectedOrOpenGlossary = null;
+            ViewModel.RequestOpenSearchReplace = null;
+            ViewModel.RequestOpenBrowserImport = null;
+            ViewModel.RequestOpenBrowserMultiImport = null;
+            ViewModel.RequestWebImportDialog = null;
+            ViewModel.RequestSaveFileDialog = null;
+            ViewModel.RequestExportContentModeDialog = null;
+            ViewModel.RequestShowWifiServerDialog = null;
+            ViewModel.RequestOpenFilesDialog = null;
+            ViewModel.RequestPromptDialog = null;
+            ViewModel.RequestConfirmDialog = null;
+            ViewModel.RequestCopyToClipboard = null;
+            ViewModel.RequestShowErrorDialog = null;
+            ViewModel.RequestSelectAllChapters = null;
+            ViewModel.RequestClearChapterSelection = null;
+            ViewModel.OnFilteredChaptersRefreshed = null;
+        }
+
+        base.OnClosed(e);
+    }
+
     private void MainWindow_Loaded(object? sender, RoutedEventArgs e)
     {
         if (ViewModel == null) return;
 
+        _lastSidebarWidth = ViewModel.Settings.SidebarWidth is >= 180.0 and <= 520.0
+            ? ViewModel.Settings.SidebarWidth
+            : 280.0;
+        if (ViewModel.IsSidebarVisible)
+        {
+            MainLayoutGrid.ColumnDefinitions[0].Width = new GridLength(_lastSidebarWidth);
+            MainLayoutGrid.ColumnDefinitions[1].Width = new GridLength(4);
+        }
+        else
+        {
+            MainLayoutGrid.ColumnDefinitions[0].Width = new GridLength(0);
+            MainLayoutGrid.ColumnDefinitions[1].Width = new GridLength(0);
+        }
+
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
-        ApplyEditorFont(ViewModel.EditorFontFamily);
         ApplyKeyBindings();
         MmbTetherLine.StrokeDashArray = new Avalonia.Collections.AvaloniaList<double> { 3, 3 };
         OriginalTextBox.AddHandler(ScrollViewer.ScrollChangedEvent, OnOriginalScrollChanged);
@@ -178,13 +316,11 @@ public partial class MainWindow : Window
             if (vm.IsSaved)
             {
                 ViewModel.ReloadSettings();
-                ApplyEditorFont(ViewModel.EditorFontFamily);
                 ApplyKeyBindings();
             }
             else
             {
                 vm.RevertLiveThemePreview();
-                ApplyEditorFont(ViewModel.EditorFontFamily);
             }
         };
 
@@ -196,6 +332,7 @@ public partial class MainWindow : Window
             var vm = new SearchReplaceViewModel(ViewModel.Repository, story, chapter);
             var win = new SearchReplaceWindow(vm);
             await win.ShowDialog(this);
+            return vm.DidReplace;
         };
 
         ViewModel.RequestOpenBrowserImport = (initialUrl) =>
@@ -424,26 +561,31 @@ public partial class MainWindow : Window
             if (topLevel == null) return null;
 
             string ext = Path.GetExtension(suggestedFileName).TrimStart('.').ToLowerInvariant();
-            string typeName = ext switch
+            FilePickerFileType[]? choices = null;
+            if (!string.IsNullOrWhiteSpace(ext))
             {
-                "html" => "Web Reader HTML (.html)",
-                "epub" => "EPUB E-Book (.epub)",
-                "db" => "SQLite Database (.db)",
-                _ => "Text / Data Files"
-            };
+                string typeName = ext switch
+                {
+                    "html" => "Web Reader HTML (.html)",
+                    "epub" => "EPUB E-Book (.epub)",
+                    "db" => "SQLite Database (.db)",
+                    _ => "Text / Data Files"
+                };
+                choices = new[]
+                {
+                    new FilePickerFileType(typeName) { Patterns = new[] { $"*.{ext}" } }
+                };
+            }
 
-            var file = await topLevel.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            using var file = await topLevel.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
             {
                 Title = "บันทึกไฟล์",
                 SuggestedFileName = suggestedFileName,
-                DefaultExtension = ext,
-                FileTypeChoices = new[]
-                {
-                    new FilePickerFileType(typeName) { Patterns = new[] { $"*.{ext}" } }
-                }
+                DefaultExtension = string.IsNullOrWhiteSpace(ext) ? null : ext,
+                FileTypeChoices = choices
             });
 
-            return file?.Path.LocalPath;
+            return file?.TryGetLocalPath();
         };
 
         ViewModel.RequestExportContentModeDialog = async (formatLabel) =>
@@ -584,7 +726,23 @@ public partial class MainWindow : Window
                 AllowMultiple = true
             });
 
-            return files.Select(f => f.Path.LocalPath).ToArray();
+            var paths = new List<string>(files.Count);
+            foreach (var f in files)
+            {
+                try
+                {
+                    string? localPath = f.TryGetLocalPath();
+                    if (!string.IsNullOrWhiteSpace(localPath))
+                    {
+                        paths.Add(localPath);
+                    }
+                }
+                finally
+                {
+                    f.Dispose();
+                }
+            }
+            return paths.ToArray();
         };
 
         ViewModel.RequestPromptDialog = async (title, message) =>
@@ -688,39 +846,6 @@ public partial class MainWindow : Window
         // ซิงโครไนซ์การเลือกหลายตอนกับ ViewModel
         ChapterListBox.SelectionChanged += OnChapterListBoxSelectionChanged;
 
-        ViewModel.PropertyChanged += (s, e) =>
-        {
-            if (e.PropertyName == nameof(MainViewModel.TranslatedText) && ViewModel.IsTranslating)
-            {
-                // เลื่อนหน้าจอคำแปลลงล่างสุดอัตโนมัติขณะสตรีมข้อความสด (Live Streaming Auto-Scroll)
-                Dispatcher.UIThread.Post(() =>
-                {
-                    var sv = TranslatedTextBox.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
-                    sv?.ScrollToEnd();
-                });
-            }
-            if (e.PropertyName == nameof(MainViewModel.SelectedChapter) && ViewModel.SelectedChapter != null)
-            {
-                if (!_isInternalSelectionSync && ChapterListBox.SelectedItems != null && !ChapterListBox.SelectedItems.Contains(ViewModel.SelectedChapter))
-                {
-                    _isInternalSelectionSync = true;
-                    try
-                    {
-                        ChapterListBox.SelectedItems.Clear();
-                        ChapterListBox.SelectedItems.Add(ViewModel.SelectedChapter);
-                        foreach (var c in ViewModel.Chapters)
-                        {
-                            c.IsSelected = (c == ViewModel.SelectedChapter);
-                        }
-                    }
-                    finally
-                    {
-                        _isInternalSelectionSync = false;
-                    }
-                }
-            }
-        };
-
         ViewModel.RequestSelectAllChapters = () =>
         {
             _isInternalSelectionSync = true;
@@ -753,31 +878,78 @@ public partial class MainWindow : Window
         ViewModel.OnFilteredChaptersRefreshed = SyncListBoxSelectionFromViewModel;
 
         // ตรวจจับการเลื่อนหน้าในโหมดอ่านหนังสือเพื่อควบคุม Auto-hide แถบ Minimal ด้านบน
-        ReadingScrollViewer.ScrollChanged += (_, _) =>
-        {
-            if (ViewModel?.IsFocusMode != true || ReadingTopBar == null) return;
-            if (ReadingScrollViewer.Offset.Y <= 30)
-            {
-                ReadingTopBar.Classes.Set("is-active", true);
-            }
-        };
+        ReadingScrollViewer.ScrollChanged += OnReadingScrollChanged;
 
-        // ตรวจจับเมาส์ระดับ Window เพื่อป้องกันการหลุด capture ขณะลากวาง และควบคุมการแสดงแถบด้านบน + MMB Quick Scroll
+        // ตรวจจับเมาส์ระดับ Window (Tunnel เท่านั้นเพื่อไม่ให้ทำงาน 2 รอบต่อพิกเซล)
         AddHandler(PointerPressedEvent, OnWindowPointerPressed, RoutingStrategies.Tunnel);
-        AddHandler(PointerMovedEvent, OnWindowPointerMoved, RoutingStrategies.Tunnel | RoutingStrategies.Bubble);
-        AddHandler(PointerReleasedEvent, OnWindowPointerReleased, RoutingStrategies.Tunnel | RoutingStrategies.Bubble);
+        AddHandler(PointerMovedEvent, OnWindowPointerMoved, RoutingStrategies.Tunnel);
+        AddHandler(PointerReleasedEvent, OnWindowPointerReleased, RoutingStrategies.Tunnel);
         AddHandler(PointerWheelChangedEvent, OnWindowPointerWheelChanged, RoutingStrategies.Tunnel);
-        Deactivated += (_, _) => StopMmbAutoScroll();
+        Deactivated += OnWindowDeactivated;
+
+        SyncListBoxSelectionFromViewModel();
     }
+
+    private void OnReadingScrollChanged(object? sender, ScrollChangedEventArgs e)
+    {
+        if (ViewModel?.IsFocusMode != true || ReadingTopBar == null) return;
+        if (ReadingScrollViewer.Offset.Y <= 30)
+        {
+            ReadingTopBar.Classes.Set("is-active", true);
+        }
+    }
+
+    private void OnWindowDeactivated(object? sender, EventArgs e)
+    {
+        StopMmbAutoScroll();
+        CancelActiveDrag();
+    }
+
+    private ScrollViewer? EnsureCachedScrollViewer(TextBox tb, ref ScrollViewer? cache)
+        => cache ??= tb.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (ViewModel == null) return;
+        if (ViewModel == null || _isWindowClosed) return;
 
-        if (e.PropertyName == nameof(MainViewModel.IsSidebarVisible))
+        if (e.PropertyName == nameof(MainViewModel.TranslatedText))
         {
-            MainLayoutGrid.ColumnDefinitions[0].Width = ViewModel.IsSidebarVisible ? new GridLength(280) : new GridLength(0);
-            MainLayoutGrid.ColumnDefinitions[1].Width = ViewModel.IsSidebarVisible ? new GridLength(4) : new GridLength(0);
+            if (ViewModel.IsTranslating && !ViewModel.IsFocusMode && !ViewModel.Editor.IsParagraphMode && !_autoScrollQueued)
+            {
+                _autoScrollQueued = true;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _autoScrollQueued = false;
+                    if (_isWindowClosed || ViewModel is not { IsTranslating: true, IsFocusMode: false }) return;
+                    var sv = EnsureCachedScrollViewer(TranslatedTextBox, ref _translatedScrollViewer);
+                    if (sv == null) return;
+                    double maxY = sv.Extent.Height - sv.Viewport.Height;
+                    if (maxY > 0 && (maxY - sv.Offset.Y) <= 80.0)
+                    {
+                        sv.ScrollToEnd();
+                    }
+                }, DispatcherPriority.Background);
+            }
+        }
+        else if (e.PropertyName == nameof(MainViewModel.IsSidebarVisible))
+        {
+            if (ViewModel.IsSidebarVisible)
+            {
+                MainLayoutGrid.ColumnDefinitions[0].Width = new GridLength(_lastSidebarWidth);
+                MainLayoutGrid.ColumnDefinitions[1].Width = new GridLength(4);
+            }
+            else
+            {
+                double curW = MainLayoutGrid.ColumnDefinitions[0].ActualWidth;
+                if (curW is >= 180.0 and <= 520.0)
+                {
+                    _lastSidebarWidth = Math.Round(curW);
+                    ViewModel.Settings.SidebarWidth = _lastSidebarWidth;
+                    ViewModel.ScheduleSettingsSave();
+                }
+                MainLayoutGrid.ColumnDefinitions[0].Width = new GridLength(0);
+                MainLayoutGrid.ColumnDefinitions[1].Width = new GridLength(0);
+            }
         }
         else if (e.PropertyName == nameof(MainViewModel.IsOriginalPaneVisible) ||
                  e.PropertyName == nameof(MainViewModel.IsTranslatedPaneVisible))
@@ -785,10 +957,6 @@ public partial class MainWindow : Window
             EditorSplitGrid.ColumnDefinitions[0].Width = ViewModel.OriginalColumnWidth;
             EditorSplitGrid.ColumnDefinitions[1].Width = ViewModel.SplitterColumnWidth;
             EditorSplitGrid.ColumnDefinitions[2].Width = ViewModel.TranslatedColumnWidth;
-        }
-        else if (e.PropertyName == nameof(MainViewModel.EditorFontFamily))
-        {
-            ApplyEditorFont(ViewModel.EditorFontFamily);
         }
         else if (e.PropertyName == nameof(MainViewModel.IsFocusMode))
         {
@@ -801,30 +969,32 @@ public partial class MainWindow : Window
         }
         else if (e.PropertyName == nameof(MainViewModel.SelectedChapter))
         {
+            if (ViewModel.SelectedChapter != null &&
+                !_isInternalSelectionSync &&
+                ChapterListBox.SelectedItems != null &&
+                !ChapterListBox.SelectedItems.Contains(ViewModel.SelectedChapter))
+            {
+                _isInternalSelectionSync = true;
+                try
+                {
+                    ChapterListBox.SelectedItems.Clear();
+                    ChapterListBox.SelectedItems.Add(ViewModel.SelectedChapter);
+                    foreach (var c in ViewModel.Chapters)
+                    {
+                        c.IsSelected = ReferenceEquals(c, ViewModel.SelectedChapter);
+                    }
+                }
+                finally
+                {
+                    _isInternalSelectionSync = false;
+                }
+            }
+
             if (ViewModel.IsFocusMode)
             {
                 ReadingScrollViewer?.ScrollToHome();
                 ReadingTopBar?.Classes.Set("is-active", true);
             }
-        }
-    }
-
-    private void ApplyEditorFont(string? fontName)
-    {
-        if (string.IsNullOrWhiteSpace(fontName)) fontName = "Tahoma";
-        try
-        {
-            var fontFamily = new FontFamily(fontName);
-            OriginalTextBox.FontFamily = fontFamily;
-            TranslatedTextBox.FontFamily = fontFamily;
-            if (ReadingContentTextBlock != null)
-            {
-                ReadingContentTextBlock.FontFamily = fontFamily;
-            }
-        }
-        catch
-        {
-            // fallback
         }
     }
 
@@ -1026,9 +1196,9 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnChapterRenameTextBoxPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    private void OnChapterRenameTextBoxLoaded(object? sender, RoutedEventArgs e)
     {
-        if (e.Property == Visual.IsVisibleProperty && sender is TextBox tb && tb.IsVisible)
+        if (sender is TextBox tb)
         {
             Dispatcher.UIThread.Post(() =>
             {
@@ -1086,20 +1256,20 @@ public partial class MainWindow : Window
 
     private void OnOriginalScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
-        if (_isSyncingScroll || ViewModel is not { IsSyncScrollEnabled: true, IsBothPanesVisible: true }) return;
-        SyncScroll(OriginalTextBox, TranslatedTextBox);
+        if (_isSyncingScroll || Math.Abs(e.OffsetDelta.Y) < 0.01 || ViewModel is not { IsSyncScrollEnabled: true, IsBothPanesVisible: true }) return;
+        SyncScroll(OriginalTextBox, ref _originalScrollViewer, TranslatedTextBox, ref _translatedScrollViewer);
     }
 
     private void OnTranslatedScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
-        if (_isSyncingScroll || ViewModel is not { IsSyncScrollEnabled: true, IsBothPanesVisible: true }) return;
-        SyncScroll(TranslatedTextBox, OriginalTextBox);
+        if (_isSyncingScroll || Math.Abs(e.OffsetDelta.Y) < 0.01 || ViewModel is not { IsSyncScrollEnabled: true, IsBothPanesVisible: true }) return;
+        SyncScroll(TranslatedTextBox, ref _translatedScrollViewer, OriginalTextBox, ref _originalScrollViewer);
     }
 
-    private void SyncScroll(TextBox sourceBox, TextBox targetBox)
+    private void SyncScroll(TextBox sourceBox, ref ScrollViewer? sourceCache, TextBox targetBox, ref ScrollViewer? targetCache)
     {
-        var sourceSv = sourceBox.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
-        var targetSv = targetBox.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
+        var sourceSv = EnsureCachedScrollViewer(sourceBox, ref sourceCache);
+        var targetSv = EnsureCachedScrollViewer(targetBox, ref targetCache);
         if (sourceSv == null || targetSv == null) return;
 
         double sourceMaxY = sourceSv.Extent.Height - sourceSv.Viewport.Height;
@@ -1107,15 +1277,28 @@ public partial class MainWindow : Window
         if (sourceMaxY <= 0 || targetMaxY <= 0) return;
 
         double ratio = Math.Clamp(sourceSv.Offset.Y / sourceMaxY, 0.0, 1.0);
+        double nextY = ratio * targetMaxY;
+        if (Math.Abs(targetSv.Offset.Y - nextY) < 0.5) return;
+
+        int gen = ++_scrollSyncGeneration;
         _isSyncingScroll = true;
         try
         {
-            targetSv.Offset = new Vector(targetSv.Offset.X, ratio * targetMaxY);
+            targetSv.Offset = new Vector(targetSv.Offset.X, nextY);
         }
-        finally
+        catch
         {
             _isSyncingScroll = false;
+            return;
         }
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_scrollSyncGeneration == gen)
+            {
+                _isSyncingScroll = false;
+            }
+        }, DispatcherPriority.Loaded);
     }
 
     private void OnTextBoxPointerReleased(object? sender, PointerReleasedEventArgs e)
@@ -1144,8 +1327,16 @@ public partial class MainWindow : Window
 
     private void CheckAndShowGlossaryPopup(TextBox tb)
     {
+        if (tb.SelectionStart == tb.SelectionEnd)
+        {
+            _glossarySelectedText = string.Empty;
+            if (GlossaryPopup.IsOpen) GlossaryPopup.IsOpen = false;
+            return;
+        }
+
         Dispatcher.UIThread.Post(() =>
         {
+            if (_isWindowClosed) return;
             string selected = tb.SelectedText;
             if (!string.IsNullOrWhiteSpace(selected))
             {
@@ -1157,17 +1348,12 @@ public partial class MainWindow : Window
 
                 if (presenter?.TextLayout != null)
                 {
-                    int startIndex = Math.Min(tb.SelectionStart, tb.SelectionEnd);
                     int endIndex = Math.Max(tb.SelectionStart, tb.SelectionEnd);
-                    var startCharRect = presenter.TextLayout.HitTestTextPosition(startIndex);
                     var endCharRect = presenter.TextLayout.HitTestTextPosition(endIndex);
 
-                    var startTopPoint = presenter.TranslatePoint(new Point(startCharRect.Left, startCharRect.Top), tb)
-                                        ?? new Point(startCharRect.Left, startCharRect.Top);
                     var endBottomPoint = presenter.TranslatePoint(new Point(endCharRect.Right, endCharRect.Bottom), tb)
                                          ?? new Point(endCharRect.Right, endCharRect.Bottom);
 
-                    // Anchor popup top-left at the end of the selection (bottom of the last character)
                     GlossaryPopup.Placement = Avalonia.Controls.PlacementMode.BottomEdgeAlignedLeft;
                     GlossaryPopup.PlacementTarget = tb;
                     GlossaryPopup.PlacementRect = new Rect(endBottomPoint.X - endCharRect.Width, endBottomPoint.Y, 1, 1);
@@ -1327,15 +1513,12 @@ public partial class MainWindow : Window
             _targetChapter = null;
 
             var selectedList = ViewModel?.Chapters.Where(c => c.IsSelected).ToList() ?? new List<Chapter>();
-            if (selectedList.Contains(chapter) && selectedList.Count > 1)
-            {
-                _movingChapters = selectedList;
-            }
-            else
-            {
-                _movingChapters = new List<Chapter> { chapter };
-            }
+            _movingChapters = selectedList.Contains(chapter) && selectedList.Count > 1
+                ? selectedList
+                : new List<Chapter> { chapter };
 
+            _dragCapturedPointer = e.Pointer;
+            e.Pointer.Capture(ChapterListBox);
             e.Handled = true;
         }
     }
@@ -1417,6 +1600,12 @@ public partial class MainWindow : Window
         _mmbLatched = false;
         _mmbMovedBeyondDeadzone = false;
         _mmbPressTimeUtc = DateTime.UtcNow;
+        _mmbStopwatch.Restart();
+
+        _mmbAccentBrush = GetThemeBrush("AccentBrush", "#2563EB");
+        _mmbBorderBrush = GetThemeBrush("BorderSubtleBrush", "#27272A");
+        _mmbMutedBrush = GetThemeBrush("TextMutedBrush", "#85858B");
+        _mmbPrimaryBrush = GetThemeBrush("TextPrimaryBrush", "#EDEDED");
 
         EnsureMmbCursors();
         _activeMmbCursor = null;
@@ -1432,9 +1621,11 @@ public partial class MainWindow : Window
         DragGhostCanvas.IsVisible = true;
         UpdateMmbVisuals();
 
-        _mmbScrollTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
-        _mmbScrollTimer.Tick -= OnMmbScrollTimerTick;
-        _mmbScrollTimer.Tick += OnMmbScrollTimerTick;
+        if (_mmbScrollTimer == null)
+        {
+            _mmbScrollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+            _mmbScrollTimer.Tick += OnMmbScrollTimerTick;
+        }
         _mmbScrollTimer.Start();
     }
 
@@ -1514,11 +1705,12 @@ public partial class MainWindow : Window
     private void CollectMmbCursorOverrides(ScrollViewer sv, Visual? source)
     {
         _mmbCursorOverrides.Clear();
+        var seen = new HashSet<InputElement>();
         void Add(Visual? v)
         {
-            if (v is InputElement ie && !_mmbCursorOverrides.Contains(ie))
+            if (v is InputElement ie && seen.Add(ie))
             {
-                _mmbCursorOverrides.Add(ie);
+                _mmbCursorOverrides.Add((ie, ie.GetBaseValue(CursorProperty)));
             }
         }
 
@@ -1553,7 +1745,7 @@ public partial class MainWindow : Window
         _activeMmbCursor = cursor;
         Cursor = cursor;
         DragGhostCanvas.Cursor = cursor;
-        foreach (var el in _mmbCursorOverrides)
+        foreach (var (el, _) in _mmbCursorOverrides)
         {
             el.Cursor = cursor;
         }
@@ -1565,6 +1757,7 @@ public partial class MainWindow : Window
         _mmbLatched = false;
         _mmbScrollViewer = null;
         _activeMmbCursor = null;
+        _mmbStopwatch.Stop();
         _mmbScrollTimer?.Stop();
 
         if (_mmbCapturedPointer?.Captured == DragGhostCanvas)
@@ -1580,9 +1773,16 @@ public partial class MainWindow : Window
         DragGhostCanvas.IsHitTestVisible = false;
         DragGhostCanvas.Background = null;
         DragGhostCanvas.ClearValue(CursorProperty);
-        foreach (var el in _mmbCursorOverrides)
+        foreach (var (el, prevLocal) in _mmbCursorOverrides)
         {
-            el.ClearValue(CursorProperty);
+            if (!prevLocal.HasValue)
+            {
+                el.ClearValue(CursorProperty);
+            }
+            else
+            {
+                el.SetValue(CursorProperty, prevLocal.Value);
+            }
         }
         _mmbCursorOverrides.Clear();
         ClearValue(CursorProperty);
@@ -1590,10 +1790,10 @@ public partial class MainWindow : Window
 
     private void UpdateMmbVisuals()
     {
-        var accentBrush = GetThemeBrush("AccentBrush", "#2563EB");
-        var borderBrush = GetThemeBrush("BorderSubtleBrush", "#27272A");
-        var mutedBrush = GetThemeBrush("TextMutedBrush", "#85858B");
-        var primaryBrush = GetThemeBrush("TextPrimaryBrush", "#EDEDED");
+        var accentBrush = _mmbAccentBrush ??= GetThemeBrush("AccentBrush", "#2563EB");
+        var borderBrush = _mmbBorderBrush ??= GetThemeBrush("BorderSubtleBrush", "#27272A");
+        var mutedBrush = _mmbMutedBrush ??= GetThemeBrush("TextMutedBrush", "#85858B");
+        var primaryBrush = _mmbPrimaryBrush ??= GetThemeBrush("TextPrimaryBrush", "#EDEDED");
 
         double dy = _mmbCurrentPoint.Y - _mmbAnchorPoint.Y;
         const double deadzone = 8.0;
@@ -1664,16 +1864,30 @@ public partial class MainWindow : Window
     {
         if (!_mmbActive || _mmbScrollViewer == null) return;
 
+        double elapsedSeconds = _mmbStopwatch.Elapsed.TotalSeconds;
+        _mmbStopwatch.Restart();
+
         double dy = _mmbCurrentPoint.Y - _mmbAnchorPoint.Y;
         const double deadzone = 8.0;
         if (Math.Abs(dy) <= deadzone) return;
 
-        // ความเร็วแบบเร่งตามระยะห่างจากจุดกึ่งกลางเหมือนเบราว์เซอร์
-        double delta = Math.Sign(dy) * ComputeMmbScrollDeltaPx(Math.Abs(dy));
+        double frameScale = elapsedSeconds > 0 ? Math.Clamp(elapsedSeconds * 60.0, 0.25, 3.0) : 1.0;
+        double delta = Math.Sign(dy) * ComputeMmbScrollDeltaPx(Math.Abs(dy)) * frameScale;
 
         double maxY = Math.Max(0, _mmbScrollViewer.Extent.Height - _mmbScrollViewer.Viewport.Height);
         double nextY = Math.Clamp(_mmbScrollViewer.Offset.Y + delta, 0, maxY);
         _mmbScrollViewer.Offset = new Vector(_mmbScrollViewer.Offset.X, nextY);
+    }
+
+    private void OnDragEdgeScrollTimerTick(object? sender, EventArgs e)
+    {
+        if (!_isDragging || _dragEdgeScrollDirection == 0) return;
+        _chapterListScrollViewer ??= ChapterListBox.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
+        if (_chapterListScrollViewer == null) return;
+
+        double maxY = Math.Max(0, _chapterListScrollViewer.Extent.Height - _chapterListScrollViewer.Viewport.Height);
+        double nextY = Math.Clamp(_chapterListScrollViewer.Offset.Y + (_dragEdgeScrollDirection * 6.0), 0, maxY);
+        _chapterListScrollViewer.Offset = new Vector(_chapterListScrollViewer.Offset.X, nextY);
     }
 
     private void OnWindowPointerMoved(object? sender, PointerEventArgs e)
@@ -1719,7 +1933,6 @@ public partial class MainWindow : Window
                 _isDragging = true;
                 DragGhostBorder.IsVisible = true;
                 DragGhostCanvas.IsVisible = true;
-                Cursor = Cursor.Default;
 
                 if (_movingChapters.Count > 1)
                 {
@@ -1741,8 +1954,34 @@ public partial class MainWindow : Window
         Canvas.SetLeft(DragGhostBorder, canvasPt.X + 16);
         Canvas.SetTop(DragGhostBorder, canvasPt.Y - 14);
 
-        // หา ListBoxItem ใต้ตำแหน่งเมาส์ผ่าน TranslatePoint
+        // Edge Auto-scroll 28px บน/ล่างของ ChapterListBox
         var listPos = e.GetPosition(ChapterListBox);
+        const double edgeZonePx = 28.0;
+        if (listPos.Y >= -32.0 && listPos.Y < edgeZonePx)
+        {
+            _dragEdgeScrollDirection = -1;
+            if (_dragEdgeScrollTimer == null)
+            {
+                _dragEdgeScrollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+                _dragEdgeScrollTimer.Tick += OnDragEdgeScrollTimerTick;
+            }
+            if (!_dragEdgeScrollTimer.IsEnabled) _dragEdgeScrollTimer.Start();
+        }
+        else if (listPos.Y > ChapterListBox.Bounds.Height - edgeZonePx && listPos.Y <= ChapterListBox.Bounds.Height + 32.0)
+        {
+            _dragEdgeScrollDirection = 1;
+            if (_dragEdgeScrollTimer == null)
+            {
+                _dragEdgeScrollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+                _dragEdgeScrollTimer.Tick += OnDragEdgeScrollTimerTick;
+            }
+            if (!_dragEdgeScrollTimer.IsEnabled) _dragEdgeScrollTimer.Start();
+        }
+        else
+        {
+            _dragEdgeScrollDirection = 0;
+            _dragEdgeScrollTimer?.Stop();
+        }
         var items = ChapterListBox.GetVisualDescendants().OfType<ListBoxItem>().Where(i => i.IsVisible).ToList();
         ClearDragIndicator();
         _targetChapter = null;
@@ -1833,10 +2072,7 @@ public partial class MainWindow : Window
         bool dropAfter = _dropAfter;
         var toMove = new List<Chapter>(_movingChapters);
 
-        ClearDragIndicator();
-        DragGhostBorder.IsVisible = false;
-        Cursor = Cursor.Default;
-        ResetDragState();
+        CancelActiveDrag();
 
         if (wasDragging && target != null && ViewModel != null && toMove.Count > 0)
         {
@@ -1848,6 +2084,21 @@ public partial class MainWindow : Window
         {
             e.Handled = true;
         }
+    }
+
+    private void CancelActiveDrag()
+    {
+        _dragEdgeScrollDirection = 0;
+        _dragEdgeScrollTimer?.Stop();
+        if (_dragCapturedPointer?.Captured != null)
+        {
+            _dragCapturedPointer.Capture(null);
+        }
+        _dragCapturedPointer = null;
+        ClearDragIndicator();
+        DragGhostBorder.IsVisible = false;
+        ClearValue(CursorProperty);
+        ResetDragState();
     }
 
     private void ClearDragIndicator()
@@ -1937,7 +2188,13 @@ public partial class MainWindow : Window
         Grid.SetColumn(closeBtn, 1);
         headerGrid.Children.Add(titleBlock);
         headerGrid.Children.Add(closeBtn);
-        headerGrid.PointerPressed += (_, pe) => dialog.BeginMoveDrag(pe);
+        headerGrid.PointerPressed += (_, pe) =>
+        {
+            if (pe.GetCurrentPoint(dialog).Properties.IsLeftButtonPressed)
+            {
+                dialog.BeginMoveDrag(pe);
+            }
+        };
 
         var actionsPanel = new StackPanel
         {

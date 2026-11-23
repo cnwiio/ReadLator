@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Avalonia;
@@ -10,12 +11,33 @@ namespace NovelTranslator.App;
 
 public static class CustomFontRegistry
 {
+    private static readonly Dictionary<string, string?> RegisteredFontPaths = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly object RegistryLock = new();
+
     public static bool TryRegisterFontFile(string filePath, out string? familyName)
     {
         familyName = null;
         if (Application.Current == null || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
         {
             return false;
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(filePath);
+        }
+        catch
+        {
+            return false;
+        }
+
+        lock (RegistryLock)
+        {
+            if (RegisteredFontPaths.TryGetValue(fullPath, out familyName))
+            {
+                return !string.IsNullOrWhiteSpace(familyName);
+            }
         }
 
         try
@@ -25,7 +47,7 @@ public static class CustomFontRegistry
                 return false;
             }
 
-            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             if (!systemFonts.TryAddGlyphTypeface(stream, out var glyphTypeface) || glyphTypeface == null)
             {
                 return false;
@@ -34,7 +56,16 @@ public static class CustomFontRegistry
             familyName = !string.IsNullOrWhiteSpace(glyphTypeface.TypographicFamilyName)
                 ? glyphTypeface.TypographicFamilyName
                 : glyphTypeface.FamilyName;
-            return !string.IsNullOrWhiteSpace(familyName);
+            if (string.IsNullOrWhiteSpace(familyName))
+            {
+                return false;
+            }
+
+            lock (RegistryLock)
+            {
+                RegisteredFontPaths[fullPath] = familyName;
+            }
+            return true;
         }
         catch
         {
@@ -42,11 +73,28 @@ public static class CustomFontRegistry
         }
     }
 
-    public static void RegisterAllInstalledFonts(string? fontsDirectory = null)
+    public static void UnregisterFontFile(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return;
+        try
+        {
+            string fullPath = Path.GetFullPath(filePath);
+            lock (RegistryLock)
+            {
+                RegisteredFontPaths.Remove(fullPath);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    public static void RegisterAllInstalledFonts(IReadOnlyList<CustomFontInfo>? preloadedFonts = null, string? fontsDirectory = null)
     {
         if (Application.Current == null) return;
 
-        foreach (var font in CustomFontService.GetCustomFonts(fontsDirectory))
+        var fonts = preloadedFonts ?? CustomFontService.GetCustomFonts(fontsDirectory);
+        foreach (var font in fonts)
         {
             foreach (string path in font.FilePaths.Where(File.Exists))
             {

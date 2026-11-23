@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -18,7 +17,7 @@ public partial class GlossaryViewModel : ObservableObject
     private readonly Story _story;
     private readonly List<GlossaryEntry> _allEntries = new();
 
-    public ObservableCollection<GlossaryEntry> Entries { get; } = new();
+    public BatchObservableCollection<GlossaryEntry> Entries { get; } = new();
     public ObservableCollection<GlossaryEntry> SelectedEntries { get; } = new();
 
     [ObservableProperty]
@@ -63,10 +62,17 @@ public partial class GlossaryViewModel : ObservableObject
 
     public async Task LoadEntriesAsync()
     {
-        var list = await _repository.GetGlossaryByStoryAsync(_story.Id);
-        _allEntries.Clear();
-        _allEntries.AddRange(list);
-        ApplyFilter();
+        try
+        {
+            var list = await _repository.GetGlossaryByStoryAsync(_story.Id);
+            _allEntries.Clear();
+            _allEntries.AddRange(list);
+            ApplyFilter();
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"โหลดคำศัพท์ไม่สำเร็จ · {ex.Message}";
+        }
     }
 
     partial void OnSearchFilterChanged(string value) => ApplyFilter();
@@ -86,22 +92,23 @@ public partial class GlossaryViewModel : ObservableObject
         if (!string.IsNullOrEmpty(q))
         {
             filtered = filtered.Where(e =>
-                e.SourceTerm.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                e.TargetTerm.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                e.Notes.Contains(q, StringComparison.OrdinalIgnoreCase));
+                (e.SourceTerm ?? string.Empty).Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                (e.TargetTerm ?? string.Empty).Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                (e.Notes ?? string.Empty).Contains(q, StringComparison.OrdinalIgnoreCase));
         }
 
-        Entries.Clear();
-        foreach (var item in filtered)
-        {
-            Entries.Add(item);
-        }
+        var filteredList = filtered.ToList();
+        Entries.ReplaceAll(filteredList);
 
-        for (int i = SelectedEntries.Count - 1; i >= 0; i--)
+        if (SelectedEntries.Count > 0)
         {
-            if (!Entries.Contains(SelectedEntries[i]))
+            var visibleSet = new HashSet<GlossaryEntry>(filteredList);
+            for (int i = SelectedEntries.Count - 1; i >= 0; i--)
             {
-                SelectedEntries.RemoveAt(i);
+                if (!visibleSet.Contains(SelectedEntries[i]))
+                {
+                    SelectedEntries.RemoveAt(i);
+                }
             }
         }
         NotifySelectionChanged();
@@ -139,10 +146,12 @@ public partial class GlossaryViewModel : ObservableObject
     {
         if (value != null)
         {
-            SourceTerm = value.SourceTerm;
-            TargetTerm = value.TargetTerm;
-            CategoryIndex = (int)value.Category;
-            Notes = value.Notes;
+            SourceTerm = value.SourceTerm ?? string.Empty;
+            TargetTerm = value.TargetTerm ?? string.Empty;
+            CategoryIndex = Enum.IsDefined(typeof(GlossaryCategory), value.Category)
+                ? (int)value.Category
+                : (int)GlossaryCategory.Person;
+            Notes = value.Notes ?? string.Empty;
         }
         NotifySelectionChanged();
     }
@@ -153,6 +162,11 @@ public partial class GlossaryViewModel : ObservableObject
         OnPropertyChanged(nameof(DeleteButtonText));
     }
 
+    private static GlossaryCategory ClampCategory(int categoryIndex)
+        => Enum.IsDefined(typeof(GlossaryCategory), categoryIndex)
+            ? (GlossaryCategory)categoryIndex
+            : GlossaryCategory.Person;
+
     [RelayCommand]
     public async Task SaveEntryAsync()
     {
@@ -162,68 +176,79 @@ public partial class GlossaryViewModel : ObservableObject
             return;
         }
 
-        var cat = (GlossaryCategory)CategoryIndex;
+        var cat = ClampCategory(CategoryIndex);
+        string trimmedSource = SourceTerm.Trim();
+        string trimmedTarget = (TargetTerm ?? string.Empty).Trim();
+        string trimmedNotes = (Notes ?? string.Empty).Trim();
 
-        if (SelectedEntry == null)
+        try
         {
-            string trimmedSource = SourceTerm.Trim();
-            var existing = _allEntries.FirstOrDefault(e => e.SourceTerm.Equals(trimmedSource, StringComparison.OrdinalIgnoreCase));
-            if (existing != null)
+            if (SelectedEntry == null)
             {
-                existing.SourceTerm = trimmedSource;
-                existing.TargetTerm = TargetTerm.Trim();
-                existing.Category = cat;
-                existing.Notes = Notes.Trim();
-                await _repository.UpdateGlossaryEntryAsync(existing);
-                ApplyFilter();
-                StatusMessage = $"อัปเดตคำว่า \"{existing.SourceTerm}\" สำเร็จ";
-            }
-            else
-            {
-                // เพิ่มใหม่
-                var entry = new GlossaryEntry
+                var existing = _allEntries.FirstOrDefault(e =>
+                    string.Equals(e.SourceTerm?.Trim(), trimmedSource, StringComparison.OrdinalIgnoreCase));
+                if (existing != null)
                 {
-                    StoryId = _story.Id,
-                    SourceTerm = trimmedSource,
-                    TargetTerm = TargetTerm.Trim(),
-                    Category = cat,
-                    Notes = Notes.Trim()
-                };
-                entry.Id = await _repository.InsertGlossaryEntryAsync(entry);
-                _allEntries.Add(entry);
-                ApplyFilter();
-                StatusMessage = $"เพิ่มคำว่า \"{entry.SourceTerm}\" สำเร็จ";
-            }
-        }
-        else
-        {
-            string trimmedSource = SourceTerm.Trim();
-            var duplicate = _allEntries.FirstOrDefault(e => e.Id != SelectedEntry.Id && e.SourceTerm.Equals(trimmedSource, StringComparison.OrdinalIgnoreCase));
-            if (duplicate != null)
-            {
-                duplicate.SourceTerm = trimmedSource;
-                duplicate.TargetTerm = TargetTerm.Trim();
-                duplicate.Category = cat;
-                duplicate.Notes = Notes.Trim();
-                await _repository.UpdateGlossaryEntryAsync(duplicate);
-                await _repository.DeleteGlossaryEntryAsync(SelectedEntry.Id);
-                StatusMessage = $"รวมคำซ้ำและอัปเดต \"{duplicate.SourceTerm}\" สำเร็จ";
-                await LoadEntriesAsync();
+                    existing.SourceTerm = trimmedSource;
+                    existing.TargetTerm = trimmedTarget;
+                    existing.Category = cat;
+                    existing.Notes = trimmedNotes;
+                    await _repository.UpdateGlossaryEntryAsync(existing);
+                    ApplyFilter();
+                    StatusMessage = $"อัปเดตคำว่า \"{existing.SourceTerm}\" สำเร็จ";
+                }
+                else
+                {
+                    var entry = new GlossaryEntry
+                    {
+                        StoryId = _story.Id,
+                        SourceTerm = trimmedSource,
+                        TargetTerm = trimmedTarget,
+                        Category = cat,
+                        Notes = trimmedNotes
+                    };
+                    entry.Id = await _repository.InsertGlossaryEntryAsync(entry);
+                    _allEntries.Insert(0, entry);
+                    ApplyFilter();
+                    StatusMessage = $"เพิ่มคำว่า \"{entry.SourceTerm}\" สำเร็จ";
+                }
             }
             else
             {
-                // แก้ไข
-                SelectedEntry.SourceTerm = trimmedSource;
-                SelectedEntry.TargetTerm = TargetTerm.Trim();
-                SelectedEntry.Category = cat;
-                SelectedEntry.Notes = Notes.Trim();
-                await _repository.UpdateGlossaryEntryAsync(SelectedEntry);
-                StatusMessage = $"แก้ไขคำว่า \"{SelectedEntry.SourceTerm}\" สำเร็จ";
-                await LoadEntriesAsync();
+                var currentSelected = SelectedEntry;
+                var duplicate = _allEntries.FirstOrDefault(e =>
+                    e.Id != currentSelected.Id &&
+                    string.Equals(e.SourceTerm?.Trim(), trimmedSource, StringComparison.OrdinalIgnoreCase));
+                if (duplicate != null)
+                {
+                    duplicate.SourceTerm = trimmedSource;
+                    duplicate.TargetTerm = trimmedTarget;
+                    duplicate.Category = cat;
+                    duplicate.Notes = trimmedNotes;
+                    await _repository.UpdateGlossaryEntryAsync(duplicate);
+                    await _repository.DeleteGlossaryEntryAsync(currentSelected.Id);
+                    _allEntries.RemoveAll(e => e.Id == currentSelected.Id);
+                    ApplyFilter();
+                    StatusMessage = $"รวมคำซ้ำและอัปเดต \"{duplicate.SourceTerm}\" สำเร็จ";
+                }
+                else
+                {
+                    currentSelected.SourceTerm = trimmedSource;
+                    currentSelected.TargetTerm = trimmedTarget;
+                    currentSelected.Category = cat;
+                    currentSelected.Notes = trimmedNotes;
+                    await _repository.UpdateGlossaryEntryAsync(currentSelected);
+                    ApplyFilter();
+                    StatusMessage = $"แก้ไขคำว่า \"{currentSelected.SourceTerm}\" สำเร็จ";
+                }
             }
-        }
 
-        ClearInputs();
+            ClearInputs();
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"บันทึกคำศัพท์ไม่สำเร็จ · {ex.Message}";
+        }
     }
 
     [RelayCommand]
@@ -232,30 +257,34 @@ public partial class GlossaryViewModel : ObservableObject
         var targets = GetDeleteTargets();
         if (targets.Count == 0) return;
 
-        if (targets.Count > 1 && RequestConfirmDialog != null)
+        try
         {
-            bool ok = await RequestConfirmDialog($"ต้องการลบคำศัพท์ที่เลือกทั้งหมด {targets.Count} คำ ใช่หรือไม่?");
-            if (!ok) return;
-        }
+            if (targets.Count > 1 && RequestConfirmDialog != null)
+            {
+                bool ok = await RequestConfirmDialog($"ต้องการลบคำศัพท์ที่เลือกทั้งหมด {targets.Count} คำ ใช่หรือไม่?");
+                if (!ok) return;
+            }
 
-        if (targets.Count == 1)
-        {
-            await _repository.DeleteGlossaryEntryAsync(targets[0].Id);
-            StatusMessage = $"ลบคำว่า \"{targets[0].SourceTerm}\" แล้ว";
-        }
-        else
-        {
-            await _repository.DeleteGlossaryEntriesAsync(targets.Select(e => e.Id));
-            StatusMessage = $"ลบคำศัพท์ที่เลือก {targets.Count} คำแล้ว";
-        }
+            if (targets.Count == 1)
+            {
+                await _repository.DeleteGlossaryEntryAsync(targets[0].Id);
+                StatusMessage = $"ลบคำว่า \"{targets[0].SourceTerm}\" แล้ว";
+            }
+            else
+            {
+                await _repository.DeleteGlossaryEntriesAsync(targets.Select(e => e.Id));
+                StatusMessage = $"ลบคำศัพท์ที่เลือก {targets.Count} คำแล้ว";
+            }
 
-        foreach (var item in targets)
-        {
-            _allEntries.Remove(item);
-            Entries.Remove(item);
+            var deletedIds = targets.Select(e => e.Id).ToHashSet();
+            _allEntries.RemoveAll(e => deletedIds.Contains(e.Id));
+            ApplyFilter();
+            ClearInputs();
         }
-
-        ClearInputs();
+        catch (Exception ex)
+        {
+            StatusMessage = $"ลบคำศัพท์ไม่สำเร็จ · {ex.Message}";
+        }
     }
 
     private List<GlossaryEntry> GetDeleteTargets()
@@ -286,59 +315,92 @@ public partial class GlossaryViewModel : ObservableObject
 
     public async Task ImportCsvAsync(string filePath)
     {
-        var rawImported = GlossaryService.ImportFromCsv(filePath, _story.Id);
-        // ตัดรายการซ้ำภายในไฟล์ CSV เองโดยคงข้อมูลล่าสุดของแต่ละ SourceTerm
-        var deduped = new Dictionary<string, GlossaryEntry>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in rawImported)
+        try
         {
-            string key = item.SourceTerm.Trim();
-            if (!string.IsNullOrEmpty(key))
+            var existingBySource = new Dictionary<string, GlossaryEntry>(StringComparer.OrdinalIgnoreCase);
+            foreach (var existing in _allEntries)
             {
-                deduped[key] = item;
+                string key = existing.SourceTerm?.Trim() ?? string.Empty;
+                if (!string.IsNullOrEmpty(key) && !existingBySource.ContainsKey(key))
+                {
+                    existingBySource[key] = existing;
+                }
             }
-        }
 
-        var existingBySource = new Dictionary<string, GlossaryEntry>(StringComparer.OrdinalIgnoreCase);
-        foreach (var existing in _allEntries)
+            var (updatePairs, toInsert) = await Task.Run(() =>
+            {
+                var rawImported = GlossaryService.ImportFromCsv(filePath, _story.Id);
+                var deduped = new Dictionary<string, GlossaryEntry>(StringComparer.OrdinalIgnoreCase);
+                foreach (var item in rawImported)
+                {
+                    string key = item.SourceTerm?.Trim() ?? string.Empty;
+                    if (!string.IsNullOrEmpty(key))
+                    {
+                        deduped[key] = item;
+                    }
+                }
+
+                var updates = new List<(GlossaryEntry Target, string Source, string Translated, GlossaryCategory Cat, string Notes)>();
+                var inserts = new List<GlossaryEntry>();
+
+                foreach (var entry in deduped.Values)
+                {
+                    string source = entry.SourceTerm?.Trim() ?? string.Empty;
+                    string target = entry.TargetTerm?.Trim() ?? string.Empty;
+                    string notes = entry.Notes?.Trim() ?? string.Empty;
+                    var cat = Enum.IsDefined(typeof(GlossaryCategory), entry.Category)
+                        ? entry.Category
+                        : GlossaryCategory.Term;
+
+                    if (existingBySource.TryGetValue(source, out var existing))
+                    {
+                        updates.Add((existing, source, target, cat, notes));
+                    }
+                    else
+                    {
+                        entry.SourceTerm = source;
+                        entry.TargetTerm = target;
+                        entry.Category = cat;
+                        entry.Notes = notes;
+                        inserts.Add(entry);
+                    }
+                }
+
+                return (updates, inserts);
+            });
+
+            var toUpdate = new List<GlossaryEntry>(updatePairs.Count);
+            foreach (var (target, source, translated, cat, notes) in updatePairs)
+            {
+                target.SourceTerm = source;
+                target.TargetTerm = translated;
+                target.Category = cat;
+                target.Notes = notes;
+                toUpdate.Add(target);
+            }
+
+            var (updatedCount, inserted) = await _repository.BulkUpsertGlossaryEntriesAsync(toUpdate, toInsert);
+            await LoadEntriesAsync();
+            StatusMessage = $"นำเข้าจาก CSV สำเร็จ (เพิ่ม {inserted.Count} คำ, อัปเดต {updatedCount} คำ)";
+        }
+        catch (Exception ex)
         {
-            string key = existing.SourceTerm.Trim();
-            if (!string.IsNullOrEmpty(key) && !existingBySource.ContainsKey(key))
-            {
-                existingBySource[key] = existing;
-            }
+            StatusMessage = $"นำเข้าจาก CSV ไม่สำเร็จ · {ex.Message}";
         }
+    }
 
-        var toInsert = new List<GlossaryEntry>();
-        int updatedCount = 0;
-
-        foreach (var entry in deduped.Values)
+    public async Task ExportCsvAsync(string filePath)
+    {
+        try
         {
-            string source = entry.SourceTerm.Trim();
-            if (existingBySource.TryGetValue(source, out var existing))
-            {
-                existing.SourceTerm = source;
-                existing.TargetTerm = entry.TargetTerm.Trim();
-                existing.Category = entry.Category;
-                existing.Notes = entry.Notes.Trim();
-                await _repository.UpdateGlossaryEntryAsync(existing);
-                updatedCount++;
-            }
-            else
-            {
-                entry.SourceTerm = source;
-                entry.TargetTerm = entry.TargetTerm.Trim();
-                entry.Notes = entry.Notes.Trim();
-                toInsert.Add(entry);
-            }
+            var snapshot = _allEntries.ToList();
+            await Task.Run(() => GlossaryService.ExportToCsv(filePath, snapshot));
+            StatusMessage = "ส่งออกไฟล์ CSV สำเร็จ";
         }
-
-        if (toInsert.Count > 0)
+        catch (Exception ex)
         {
-            await _repository.BulkInsertGlossaryEntriesAsync(toInsert);
+            StatusMessage = $"ส่งออก CSV ไม่สำเร็จ · {ex.Message}";
         }
-
-        await LoadEntriesAsync();
-        StatusMessage = $"นำเข้าจาก CSV สำเร็จ (เพิ่ม {toInsert.Count} คำ, อัปเดต {updatedCount} คำ)";
     }
 
     public void ExportCsv(string filePath)

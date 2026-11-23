@@ -38,6 +38,16 @@ public class NewFeaturesTests : IDisposable
         }
     }
 
+    private static async Task WaitForChaptersLoadedAsync(MainViewModel vm, int expectedCount, int timeoutMs = 5000)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while ((vm.Chapters.Count < expectedCount || vm.SelectedChapter == null) && sw.ElapsedMilliseconds < timeoutMs)
+        {
+            await Task.Delay(15);
+        }
+        Assert.True(vm.Chapters.Count >= expectedCount, $"Timed out waiting for {expectedCount} chapters to load (got {vm.Chapters.Count}).");
+    }
+
     [Theory]
     [InlineData("ch_001", "Chapter 12: The Awakening\nOnce upon a time...", 1, "ตอนที่ 12: The Awakening")]
     [InlineData("My Novel - Chapter 4: Rain | RoyalRoad", "Rain fell softly on the roof.", 1, "ตอนที่ 4: Rain")]
@@ -84,7 +94,7 @@ public class NewFeaturesTests : IDisposable
 
         var vm = new MainViewModel(new AppSettings(), _database, deferInitialLoad: true);
         vm.SelectedStory = story;
-        await Task.Delay(150);
+        await WaitForChaptersLoadedAsync(vm, 3);
         vm.SelectedChapter = vm.Chapters[1];
         vm.RequestConfirmDialog = _ => Task.FromResult(true);
 
@@ -358,7 +368,7 @@ public class NewFeaturesTests : IDisposable
             LlmClientFactory = _ => fakeLlm
         };
         vm.SelectedStory = story;
-        await Task.Delay(150);
+        await WaitForChaptersLoadedAsync(vm, 4);
 
         vm.Chapters[0].IsSelected = true;
         vm.Chapters[1].IsSelected = true;
@@ -405,7 +415,7 @@ public class NewFeaturesTests : IDisposable
             LlmClientFactory = _ => fakeLlm
         };
         vm.SelectedStory = story;
-        await Task.Delay(150);
+        await WaitForChaptersLoadedAsync(vm, 2);
 
         vm.Chapters[0].IsSelected = true;
         vm.Chapters[1].IsSelected = true;
@@ -456,7 +466,7 @@ public class NewFeaturesTests : IDisposable
             LlmClientFactory = _ => fakeLlm
         };
         vm.SelectedStory = story;
-        await Task.Delay(150);
+        await WaitForChaptersLoadedAsync(vm, 3);
 
         vm.SelectedChapter = vm.Chapters[0];
         vm.ToggleFocusMode();
@@ -526,7 +536,7 @@ public class NewFeaturesTests : IDisposable
 
         vm.Stories.Add(story);
         vm.SelectedStory = story;
-        await Task.Delay(150);
+        await WaitForChaptersLoadedAsync(vm, 2);
 
         vm.SelectedChapter = vm.Chapters[0];
         vm.Chapters[1].IsSelected = true;
@@ -749,7 +759,7 @@ public class NewFeaturesTests : IDisposable
             LlmClientFactory = _ => fakeLlm
         };
         vm.SelectedStory = story;
-        await Task.Delay(150);
+        await WaitForChaptersLoadedAsync(vm, 1);
 
         // Single-chapter translate should complete and unlock UI while glossary call is still gated
         await vm.StartTranslationAsync();
@@ -791,7 +801,7 @@ public class NewFeaturesTests : IDisposable
             LlmClientFactory = _ => fakeLlm
         };
         vm.SelectedStory = story;
-        await Task.Delay(150);
+        await WaitForChaptersLoadedAsync(vm, 2);
 
         vm.Chapters[0].IsSelected = true;
         vm.Chapters[1].IsSelected = true;

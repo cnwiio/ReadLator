@@ -1,14 +1,37 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:NovelTranslator.App.ViewModels"
+        xmlns:views="using:NovelTranslator.App.Views"
+        xmlns:models="using:NovelTranslator.Core.Models"
         x:Class="NovelTranslator.App.Views.MainWindow"
         x:DataType="vm:MainViewModel"
         Icon="/Assets/avalonia-logo.ico"
-        Title="โปรแกรมแปลนิยายด้วย AI (NovelTranslator) v7.21"
+        Title="โปรแกรมแปลนิยายด้วย AI (NovelTranslator) v7.22"
         Width="1400" Height="880"
         MinWidth="960" MinHeight="640"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource MainBgBrush}">
+
+    <Window.Resources>
+        <DataTemplate x:Key="ChapterDisplayTemplate" x:DataType="models:Chapter">
+            <TextBlock Text="{Binding Title}" FontSize="13" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis"
+                       DoubleTapped="OnChapterTitleDoubleTapped" />
+        </DataTemplate>
+        <DataTemplate x:Key="ChapterRenameTemplate" x:DataType="models:Chapter">
+            <TextBox Text="{Binding EditingTitle, Mode=TwoWay}"
+                     FontSize="13" Height="24" MinHeight="22" Padding="4,0" Margin="0"
+                     VerticalAlignment="Center" VerticalContentAlignment="Center"
+                     CornerRadius="4" BorderThickness="1"
+                     Background="Transparent" BorderBrush="{DynamicResource AccentBrush}"
+                     Loaded="OnChapterRenameTextBoxLoaded"
+                     KeyDown="OnChapterRenameTextBoxKeyDown"
+                     LostFocus="OnChapterRenameTextBoxLostFocus" />
+        </DataTemplate>
+        <views:ChapterTitleTemplateConverter x:Key="ChapterTitleTemplateConverter"
+                                             DisplayTemplate="{StaticResource ChapterDisplayTemplate}"
+                                             EditTemplate="{StaticResource ChapterRenameTemplate}" />
+    </Window.Resources>
 
     <Grid>
         <!-- มุมมองการทำงานปกติ (Editing Workspace) -->
@@ -230,7 +253,7 @@
                                  ScrollViewer.VerticalScrollBarVisibility="Auto"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                             <ListBox.ItemTemplate>
-                                <DataTemplate>
+                                <DataTemplate x:DataType="models:Chapter">
                                     <Grid ColumnDefinitions="Auto, *, Auto" Height="28" Background="Transparent">
                                         <Grid.ContextMenu>
                                             <ContextMenu Opening="OnChapterContextMenuOpening">
@@ -253,21 +276,9 @@
                                                   Width="14" Height="12" Stretch="Uniform"
                                                   VerticalAlignment="Center" HorizontalAlignment="Center" />
                                         </Border>
-                                        <!-- ชื่อตอนปกติ (ดับเบิ้ลคลิก หรือกด F2 หรือคลิกขวาเพื่อเปลี่ยนชื่อ) -->
-                                        <TextBlock Grid.Column="1" Text="{Binding Title}" FontSize="13" VerticalAlignment="Center"
-                                                   TextTrimming="CharacterEllipsis" IsVisible="{Binding !IsEditingTitle}"
-                                                   DoubleTapped="OnChapterTitleDoubleTapped" />
-
-                                        <!-- ช่องแก้ไขชื่อตอนแบบ Inline ในแถว (เรียบเนียน ไม่ลอยปูด เสมอกับแถวปกติ) -->
-                                        <TextBox Grid.Column="1" Text="{Binding EditingTitle, Mode=TwoWay}"
-                                                 FontSize="13" Height="24" MinHeight="22" Padding="4,0" Margin="0"
-                                                 VerticalAlignment="Center" VerticalContentAlignment="Center"
-                                                 CornerRadius="4" BorderThickness="1"
-                                                 Background="Transparent" BorderBrush="{DynamicResource AccentBrush}"
-                                                 IsVisible="{Binding IsEditingTitle}"
-                                                 KeyDown="OnChapterRenameTextBoxKeyDown"
-                                                 LostFocus="OnChapterRenameTextBoxLostFocus"
-                                                 PropertyChanged="OnChapterRenameTextBoxPropertyChanged" />
+                                        <!-- ชื่อตอนปกติ / ช่องแก้ชื่อแบบ Lazy On-Demand -->
+                                        <ContentControl Grid.Column="1" Content="{Binding}"
+                                                        ContentTemplate="{Binding IsEditingTitle, Converter={StaticResource ChapterTitleTemplateConverter}}" />
                                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="8,0,0,0">
                                             <Ellipse Width="6" Height="6" Fill="{Binding StatusBadgeColor}" VerticalAlignment="Center" />
                                             <TextBlock Text="{Binding StatusBadgeText}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
@@ -427,8 +438,8 @@
                     </StackPanel>
                 </Border>
 
-                <!-- พื้นที่แก้ไขข้อความหลัก (Sub-row 0: แถบเครื่องมือมุมมอง, Sub-row 1: หัวคอลัมน์, Sub-row 2: กระดาษคู่ขนาน) -->
-                <Grid Grid.Row="1" RowDefinitions="Auto, Auto, *">
+                <!-- พื้นที่แก้ไขข้อความหลัก (Sub-row 0: แถบเครื่องมือมุมมอง, Sub-row 1: หัวคอลัมน์ + กระดาษคู่ขนาน) -->
+                <Grid Grid.Row="1" RowDefinitions="Auto, *">
                     <!-- แถบเครื่องมือมุมมอง (ซ้าย: โหมดมุมมองและแผงแยก [◧][◨], ขวา: โหมดอ่านและฟอนต์) -->
                     <Grid Height="32" Margin="0,0,0,8">
                         <!-- ฝั่งซ้าย: กลุ่มควบคุมมุมมองและแผงหน้าต่าง -->
@@ -536,14 +547,10 @@
                         </StackPanel>
                     </Grid>
 
-                    <!-- แถบหัวคอลัมน์ซ้าย-ขวา (ตรงกับแผงกระดาษแต่ละฝั่งอย่างแม่นยำ) -->
-                    <Grid Grid.Row="1" Height="20" Margin="4,0,4,4">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="{Binding OriginalColumnWidth}" />
-                            <ColumnDefinition Width="{Binding SplitterColumnWidth}" />
-                            <ColumnDefinition Width="{Binding TranslatedColumnWidth}" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+                    <!-- โหมดปกติ: รวมแถบหัวคอลัมน์ + TextBox คู่ขนานใน Grid เดียวกันเพื่อให้ Splitter ตรงกันเสมอ -->
+                    <Grid x:Name="EditorSplitGrid" Grid.Row="1" RowDefinitions="Auto, *" ColumnDefinitions="*, 12, *"
+                          IsVisible="{Binding !Editor.IsParagraphMode}">
+                        <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Spacing="8" Height="20" Margin="4,0,0,4" VerticalAlignment="Center"
                                     IsVisible="{Binding IsOriginalPaneVisible}">
                             <TextBlock Text="ต้นฉบับ" FontSize="12" FontWeight="Medium"
                                        Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
@@ -552,56 +559,95 @@
                                     VerticalContentAlignment="Center"
                                     ToolTip.Tip="ดึงเนื้อหาจากลิงก์หน้าเว็บ (Reader Mode)" />
                         </StackPanel>
-                        <TextBlock Grid.Column="2" Text="คำแปล" FontSize="12" FontWeight="Medium"
+                        <TextBlock Grid.Row="0" Grid.Column="2" Text="คำแปล" FontSize="12" FontWeight="Medium"
+                                   Height="20" Margin="4,0,0,4"
                                    Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"
                                    IsVisible="{Binding IsTranslatedPaneVisible}" />
-                    </Grid>
 
-                    <!-- โหมดปกติ: TextBox กระดาษคู่ขนาน 2 แผ่น -->
-                    <Grid x:Name="EditorSplitGrid" Grid.Row="2" ColumnDefinitions="*, 12, *"
-                          IsVisible="{Binding !Editor.IsParagraphMode}">
-                        <TextBox x:Name="OriginalTextBox" Grid.Column="0" Text="{Binding OriginalText, Mode=TwoWay}"
+                        <TextBox x:Name="OriginalTextBox" Grid.Row="1" Grid.Column="0" Text="{Binding OriginalText, Mode=TwoWay}"
                                  IsVisible="{Binding IsOriginalPaneVisible}"
-                                 FontFamily="{Binding EditorFontFamily}" FontSize="{Binding EditorFontSize}" LineHeight="{Binding EditorLineHeight}" Padding="20"
+                                 FontFamily="{Binding EditorFontFamilyObject}" FontSize="{Binding EditorFontSize}" LineHeight="{Binding EditorLineHeight}" Padding="20"
                                  Background="{DynamicResource EditorBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
                                  CornerRadius="8" AcceptsReturn="True" TextWrapping="Wrap"
                                  ScrollViewer.VerticalScrollBarVisibility="Auto"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
 
-                        <GridSplitter Grid.Column="1" Width="12" HorizontalAlignment="Stretch" Background="Transparent"
+                        <GridSplitter Grid.Row="1" Grid.Column="1" Width="12" HorizontalAlignment="Stretch" Background="Transparent"
                                       IsVisible="{Binding IsBothPanesVisible}" />
 
-                        <TextBox x:Name="TranslatedTextBox" Grid.Column="2" Text="{Binding TranslatedText, Mode=TwoWay}"
+                        <TextBox x:Name="TranslatedTextBox" Grid.Row="1" Grid.Column="2" Text="{Binding TranslatedText, Mode=TwoWay}"
                                  IsVisible="{Binding IsTranslatedPaneVisible}"
-                                 FontFamily="{Binding EditorFontFamily}" FontSize="{Binding EditorFontSize}" LineHeight="{Binding EditorLineHeight}" Padding="20"
+                                 FontFamily="{Binding EditorFontFamilyObject}" FontSize="{Binding EditorFontSize}" LineHeight="{Binding EditorLineHeight}" Padding="20"
                                  Background="{DynamicResource EditorBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
                                  CornerRadius="8" AcceptsReturn="True" TextWrapping="Wrap"
                                  ScrollViewer.VerticalScrollBarVisibility="Auto"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
                     </Grid>
 
-                    <!-- โหมดจับคู่รายย่อหน้าแบบ Minimal: กระดาษ 2 แผ่นโล่งๆ ไม่มีกล่องซ้อน มีเลขย่อหน้าเล็กข้างหน้า และบรรทัดตรงกัน -->
-                    <Grid Grid.Row="2" IsVisible="{Binding Editor.IsParagraphMode}">
-                        <!-- ชั้นพื้นหลังกระดาษซ้าย-ขวา -->
-                        <Grid>
+                    <!-- โหมดจับคู่รายย่อหน้าแบบ Minimal (ใช้ ListBox Virtualization) -->
+                    <Grid Grid.Row="1" RowDefinitions="Auto, *" IsVisible="{Binding Editor.IsParagraphMode}">
+                        <Grid Grid.Row="0" Height="20" Margin="4,0,4,4">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="{Binding OriginalColumnWidth}" />
                                 <ColumnDefinition Width="{Binding SplitterColumnWidth}" />
                                 <ColumnDefinition Width="{Binding TranslatedColumnWidth}" />
                             </Grid.ColumnDefinitions>
-                            <Border Grid.Column="0" IsVisible="{Binding IsOriginalPaneVisible}"
-                                    Background="{DynamicResource EditorBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
-                                    BorderThickness="1" CornerRadius="8" />
-                            <Border Grid.Column="2" IsVisible="{Binding IsTranslatedPaneVisible}"
-                                    Background="{DynamicResource EditorBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
-                                    BorderThickness="1" CornerRadius="8" />
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center"
+                                        IsVisible="{Binding IsOriginalPaneVisible}">
+                                <TextBlock Text="ต้นฉบับ" FontSize="12" FontWeight="Medium"
+                                           Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                                <Button Content="นำเข้าจาก URL" Command="{Binding ImportFromUrlCommand}"
+                                        Classes="ghost" Height="22" Padding="8,0" FontSize="11"
+                                        VerticalContentAlignment="Center"
+                                        ToolTip.Tip="ดึงเนื้อหาจากลิงก์หน้าเว็บ (Reader Mode)" />
+                            </StackPanel>
+                            <TextBlock Grid.Column="2" Text="คำแปล" FontSize="12" FontWeight="Medium"
+                                       Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"
+                                       IsVisible="{Binding IsTranslatedPaneVisible}" />
                         </Grid>
 
-                        <!-- ชั้นเนื้อหาย่อหน้าที่จับคู่ระดับบรรทัดเดียวกัน -->
-                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,20">
-                            <ItemsControl ItemsSource="{Binding Editor.ParagraphPairs}">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
+                        <Grid Grid.Row="1">
+                            <!-- ชั้นพื้นหลังกระดาษซ้าย-ขวา -->
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="{Binding OriginalColumnWidth}" />
+                                    <ColumnDefinition Width="{Binding SplitterColumnWidth}" />
+                                    <ColumnDefinition Width="{Binding TranslatedColumnWidth}" />
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" IsVisible="{Binding IsOriginalPaneVisible}"
+                                        Background="{DynamicResource EditorBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                        BorderThickness="1" CornerRadius="8" />
+                                <Border Grid.Column="2" IsVisible="{Binding IsTranslatedPaneVisible}"
+                                        Background="{DynamicResource EditorBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                        BorderThickness="1" CornerRadius="8" />
+                            </Grid>
+
+                            <!-- ชั้นเนื้อหาย่อหน้าแบบ Virtualizing ListBox -->
+                            <ListBox x:Name="ParagraphListBox"
+                                     ItemsSource="{Binding Editor.ParagraphPairs}"
+                                     Background="Transparent"
+                                     BorderThickness="0"
+                                     Padding="0,20"
+                                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     FontFamily="{Binding EditorFontFamilyObject}"
+                                     FontSize="{Binding EditorFontSize}">
+                                <ListBox.Styles>
+                                    <Style Selector="ListBoxItem">
+                                        <Setter Property="Padding" Value="0" />
+                                        <Setter Property="Margin" Value="0" />
+                                        <Setter Property="Background" Value="Transparent" />
+                                        <Setter Property="Focusable" Value="False" />
+                                    </Style>
+                                    <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter">
+                                        <Setter Property="Background" Value="Transparent" />
+                                    </Style>
+                                    <Style Selector="ListBoxItem:selected /template/ ContentPresenter">
+                                        <Setter Property="Background" Value="Transparent" />
+                                    </Style>
+                                </ListBox.Styles>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:ParagraphPairViewModel">
                                         <Grid Margin="0,0,0,24">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="{Binding $parent[Window].((vm:MainViewModel)DataContext).OriginalColumnWidth}" />
@@ -618,8 +664,6 @@
                                                 <TextBox Grid.Column="1" Classes="seamless"
                                                          Text="{Binding SourceText, Mode=TwoWay}"
                                                          AcceptsReturn="True" TextWrapping="Wrap"
-                                                         FontFamily="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditorFontFamily}"
-                                                         FontSize="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditorFontSize}"
                                                          LineHeight="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditorLineHeight}" />
                                             </Grid>
 
@@ -632,8 +676,6 @@
                                                 <TextBox Grid.Column="1" Classes="seamless"
                                                          Text="{Binding TranslatedText, Mode=TwoWay}"
                                                          AcceptsReturn="True" TextWrapping="Wrap"
-                                                         FontFamily="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditorFontFamily}"
-                                                         FontSize="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditorFontSize}"
                                                          LineHeight="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditorLineHeight}">
                                                     <TextBox.ContextMenu>
                                                         <ContextMenu>
@@ -654,9 +696,9 @@
                                             </Grid>
                                         </Grid>
                                     </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </ScrollViewer>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Grid>
                     </Grid>
                 </Grid>
 
@@ -720,8 +762,8 @@
                     <SelectableTextBlock x:Name="ReadingContentTextBlock"
                                          FocusAdorner="{x:Null}"
                                          IsVisible="{Binding HasTranslatedContent}"
-                                         Text="{Binding TranslatedText}"
-                                         FontFamily="{Binding EditorFontFamily}"
+                                         Text="{Binding ReadingTranslatedText}"
+                                         FontFamily="{Binding EditorFontFamilyObject}"
                                          FontSize="{Binding EditorFontSize}"
                                          LineHeight="{Binding ReadingLineHeight}"
                                          TextWrapping="Wrap"

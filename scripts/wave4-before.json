@@ -1,0 +1,24 @@
+﻿{
+    "Version":  "v7.21",
+    "TotalTests":  16,
+    "PassedTests":  0,
+    "FailedTests":  16,
+    "Outcomes":  {
+                     "NovelTranslator.Tests.Wave4UiAndLeakTests.Wave4_15_ExportRestoreSafetyAndStoragePickers_TryCatchSanitizeDisposeAndCloseCancel":  "Failed",
+                     "NovelTranslator.Tests.Wave4UiAndLeakTests.Wave4_13_StartupFontsAndLifecycle_SingleFontScanNoInterFontAndSafeSplash":  "Failed",
+                     "NovelTranslator.Tests.Wave4UiAndLeakTests.Wave4_02_SearchReplace_PreviewRunsOffThreadWithCapBatchAndSingleTransactionReplace":  "Failed",
+                     "NovelTranslator.Tests.Wave4UiAndLeakTests.Wave4_03_OpenSearchReplace_GuardsIsTranslatingSkipsReloadOnCancelAndRefreshesFilter":  "Failed",
+                     "NovelTranslator.Tests.Wave4UiAndLeakTests.Wave4_10_WebView2_SafeCopyUnlockEventUnsubscribeTempCleanupAndAsyncHtmlParse":  "Failed",
+                     "NovelTranslator.Tests.Wave4UiAndLeakTests.Wave4_01_ParagraphMode_UsesVirtualizingListBoxAndMinimalParentBindings":  "Failed",
+                     "NovelTranslator.Tests.Wave4UiAndLeakTests.Wave4_05_SettingsSaveDebounceAndReloadCompleteness_PreventsUiDiskSpamAndCopiesAllFields":  "Failed",
+                     "NovelTranslator.Tests.Wave4UiAndLeakTests.Wave4_12_DragDropMmbAndGlossaryPopup_CaptureEdgeScrollCursorRestoreAndFastPath":  "Failed",
+                     "NovelTranslator.Tests.Wave4UiAndLeakTests.Wave4_16_LayoutDialogsAndFirstRun_UnifiedHeaderFontBindingLeftClickDragAndUrlValidation":  "Failed",
+                     "NovelTranslator.Tests.Wave4UiAndLeakTests.Wave4_07_SettingsViewModel_CancelsStaleBackendRefreshUsesFactoryClampsAndBlocksBadApiKey":  "Failed",
+                     "NovelTranslator.Tests.Wave4UiAndLeakTests.Wave4_04_WordCountsAndStreaming_DebouncesCountersCachesDoneCountAndThrottlesUi":  "Failed",
+                     "NovelTranslator.Tests.Wave4UiAndLeakTests.Wave4_11_MainWindow_ScrollSyncSmartAutoScrollTunnelOnlyAndResourceDispose":  "Failed",
+                     "NovelTranslator.Tests.Wave4UiAndLeakTests.Wave4_06_EditorParagraphCombine_PreservesSymmetricEmptySlotsAndAllowsIntentionalClear":  "Failed",
+                     "NovelTranslator.Tests.Wave4UiAndLeakTests.Wave4_09_Glossary_BatchesCollectionSingleTxCsvNullSafeAndWindowCleanup":  "Failed",
+                     "NovelTranslator.Tests.Wave4UiAndLeakTests.Wave4_14_ChapterOpsAndParallelBatch_GuardsBatchDbUndoCleanupAndNullReset":  "Failed",
+                     "NovelTranslator.Tests.Wave4UiAndLeakTests.Wave4_08_SettingsWindow_LazyTabTemplatesNumericControlsAndShortcutModifierGuard":  "Failed"
+                 }
+}

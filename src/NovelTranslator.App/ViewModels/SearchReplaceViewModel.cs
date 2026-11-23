@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -20,6 +18,8 @@ public class ReplacePreviewItem
 
 public partial class SearchReplaceViewModel : ObservableObject
 {
+    public const int MaxPreviewItems = 500;
+
     private readonly NovelRepository _repository;
     private readonly Story _story;
     private readonly Chapter? _currentChapter;
@@ -36,7 +36,12 @@ public partial class SearchReplaceViewModel : ObservableObject
     [ObservableProperty]
     private string _statusMessage = string.Empty;
 
-    public ObservableCollection<ReplacePreviewItem> Previews { get; } = new();
+    [ObservableProperty]
+    private bool _isBusy;
+
+    public bool DidReplace { get; private set; }
+
+    public BatchObservableCollection<ReplacePreviewItem> Previews { get; } = new();
 
     public Action? RequestClose { get; set; }
     public Action? OnReplaceCompleted { get; set; }
@@ -52,6 +57,7 @@ public partial class SearchReplaceViewModel : ObservableObject
     [RelayCommand]
     public async Task PreviewMatchesAsync()
     {
+        if (IsBusy) return;
         Previews.Clear();
         if (string.IsNullOrEmpty(SearchText))
         {
@@ -59,89 +65,166 @@ public partial class SearchReplaceViewModel : ObservableObject
             return;
         }
 
-        List<Chapter> chapters;
-        if (ScopeIndex == 0)
+        if (ScopeIndex == 0 && _currentChapter == null)
         {
-            if (_currentChapter == null)
-            {
-                StatusMessage = "ไม่พบตอนที่กำลังเปิดอยู่";
-                return;
-            }
-            chapters = new List<Chapter> { _currentChapter };
-        }
-        else
-        {
-            chapters = await _repository.GetChaptersByStoryAsync(_story.Id);
+            StatusMessage = "ไม่พบตอนที่กำลังเปิดอยู่";
+            return;
         }
 
-        int count = 0;
-        foreach (var chap in chapters)
+        string needle = SearchText;
+        bool singleScope = ScopeIndex == 0;
+        var currentChapterSnapshot = _currentChapter;
+
+        IsBusy = true;
+        StatusMessage = "กำลังค้นหาตัวอย่าง...";
+        try
         {
-            if (string.IsNullOrEmpty(chap.TranslatedText)) continue;
-
-            int index = 0;
-            while ((index = chap.TranslatedText.IndexOf(SearchText, index, StringComparison.OrdinalIgnoreCase)) >= 0)
+            var (items, totalCount, matchedChapters) = await Task.Run(async () =>
             {
-                count++;
-                int start = Math.Max(0, index - 25);
-                int length = Math.Min(chap.TranslatedText.Length - start, SearchText.Length + 50);
-                string snippet = chap.TranslatedText.Substring(start, length).Replace("\n", " ");
+                List<Chapter> chapters = singleScope
+                    ? new List<Chapter> { currentChapterSnapshot! }
+                    : await _repository.GetChaptersByStoryAsync(_story.Id);
 
-                Previews.Add(new ReplacePreviewItem
+                var previewList = new List<ReplacePreviewItem>(Math.Min(MaxPreviewItems, 64));
+                int total = 0;
+                int chaptersWithMatches = 0;
+
+                foreach (var chap in chapters)
                 {
-                    ChapterId = chap.Id,
-                    ChapterTitle = chap.Title,
-                    MatchSnippet = $"...{snippet}..."
-                });
+                    string text = chap.TranslatedText;
+                    if (string.IsNullOrEmpty(text)) continue;
 
-                index += SearchText.Length;
-            }
+                    int index = 0;
+                    bool chapMatched = false;
+                    while ((index = text.IndexOf(needle, index, StringComparison.OrdinalIgnoreCase)) >= 0)
+                    {
+                        total++;
+                        if (!chapMatched)
+                        {
+                            chapMatched = true;
+                            chaptersWithMatches++;
+                        }
+
+                        if (previewList.Count < MaxPreviewItems)
+                        {
+                            int start = Math.Max(0, index - 25);
+                            int length = Math.Min(text.Length - start, needle.Length + 50);
+                            string snippet = text.Substring(start, length).Replace("\r", "").Replace("\n", " ");
+
+                            previewList.Add(new ReplacePreviewItem
+                            {
+                                ChapterId = chap.Id,
+                                ChapterTitle = chap.Title,
+                                MatchSnippet = $"...{snippet}..."
+                            });
+                        }
+
+                        index += needle.Length;
+                    }
+                }
+
+                return (previewList, total, chaptersWithMatches);
+            });
+
+            Previews.ReplaceAll(items);
+            StatusMessage = totalCount > MaxPreviewItems
+                ? $"พบทั้งหมด {totalCount} จุดใน {matchedChapters} ตอน (แสดงตัวอย่าง {items.Count} รายการแรก)"
+                : $"พบทั้งหมด {totalCount} จุดใน {matchedChapters} ตอน";
         }
-
-        StatusMessage = $"พบทั้งหมด {count} จุดใน {Previews.Select(p => p.ChapterId).Distinct().Count()} ตอน";
+        catch (Exception ex)
+        {
+            StatusMessage = $"ค้นหาตัวอย่างไม่สำเร็จ · {ex.Message}";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     [RelayCommand]
     public async Task ApplyReplaceAsync()
     {
-        if (string.IsNullOrEmpty(SearchText)) return;
+        if (IsBusy || string.IsNullOrEmpty(SearchText)) return;
 
-        List<Chapter> chapters;
-        if (ScopeIndex == 0)
+        if (ScopeIndex == 0 && _currentChapter == null)
         {
-            if (_currentChapter == null)
+            StatusMessage = "ไม่พบตอนที่กำลังเปิดอยู่";
+            return;
+        }
+
+        string needle = SearchText;
+        string replacement = ReplaceText ?? string.Empty;
+        bool singleScope = ScopeIndex == 0;
+        var currentChapter = _currentChapter;
+
+        IsBusy = true;
+        StatusMessage = "กำลังแทนที่คำแปล...";
+        try
+        {
+            var modified = await Task.Run(async () =>
             {
-                StatusMessage = "ไม่พบตอนที่กำลังเปิดอยู่";
-                return;
-            }
-            chapters = new List<Chapter> { _currentChapter };
-        }
-        else
-        {
-            chapters = await _repository.GetChaptersByStoryAsync(_story.Id);
-        }
+                List<Chapter> chapters = singleScope
+                    ? new List<Chapter> { currentChapter! }
+                    : await _repository.GetChaptersByStoryAsync(_story.Id);
 
-        int replacedCount = 0;
-        foreach (var chap in chapters)
-        {
-            if (string.IsNullOrEmpty(chap.TranslatedText)) continue;
-            if (chap.TranslatedText.Contains(SearchText, StringComparison.OrdinalIgnoreCase))
+                var changed = new List<Chapter>();
+                foreach (var chap in chapters)
+                {
+                    if (string.IsNullOrEmpty(chap.TranslatedText) ||
+                        !chap.TranslatedText.Contains(needle, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    string updated = chap.TranslatedText.Replace(needle, replacement, StringComparison.OrdinalIgnoreCase);
+                    if (!string.Equals(updated, chap.TranslatedText, StringComparison.Ordinal))
+                    {
+                        chap.TranslatedText = updated;
+                        chap.Status = ChapterStatus.Edited;
+                        chap.HasTranslatedContentSummary = !string.IsNullOrWhiteSpace(updated);
+                        changed.Add(chap);
+                    }
+                }
+
+                if (changed.Count > 0)
+                {
+                    await _repository.ReplaceTranslatedTextInChaptersBatchAsync(changed, needle, replacement);
+                }
+
+                return changed;
+            });
+
+            if (currentChapter != null)
             {
-                // แทนที่แบบ Case-insensitive
-                chap.TranslatedText = Regex.Replace(
-                    chap.TranslatedText,
-                    Regex.Escape(SearchText),
-                    _ => ReplaceText ?? string.Empty,
-                    RegexOptions.IgnoreCase);
+                var updatedCurrent = modified.FirstOrDefault(c => c.Id == currentChapter.Id);
+                if (updatedCurrent != null && !ReferenceEquals(updatedCurrent, currentChapter))
+                {
+                    currentChapter.TranslatedText = updatedCurrent.TranslatedText;
+                    currentChapter.Status = updatedCurrent.Status;
+                    currentChapter.UpdatedAt = updatedCurrent.UpdatedAt;
+                    currentChapter.HasTranslatedContentSummary = updatedCurrent.HasTranslatedContentSummary;
+                }
+            }
 
-                chap.Status = ChapterStatus.Edited;
-                await _repository.ReplaceTranslatedTextInChapterAndChunksAsync(chap, SearchText, ReplaceText ?? string.Empty);
-                replacedCount++;
+            if (modified.Count > 0)
+            {
+                DidReplace = true;
+                StatusMessage = $"แทนที่สำเร็จใน {modified.Count} ตอน!";
+                Previews.Clear();
+                OnReplaceCompleted?.Invoke();
+            }
+            else
+            {
+                StatusMessage = "ไม่พบข้อความที่ต้องแทนที่";
             }
         }
-
-        StatusMessage = $"แทนที่สำเร็จใน {replacedCount} ตอน!";
-        Previews.Clear();
-        OnReplaceCompleted?.Invoke();
+        catch (Exception ex)
+        {
+            StatusMessage = $"แทนที่ไม่สำเร็จ · {ex.Message}";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
@@ -21,6 +22,7 @@ public partial class SettingsViewModel : ObservableObject
     private readonly string? _customFontsDirectory;
     private bool _isInitializing;
     private bool _isSanitizingApiKey;
+    private CancellationTokenSource? _modelsCts;
 
     [ObservableProperty]
     private int _backendIndex; // 0: Ollama, 1: LM Studio, 2: Custom
@@ -422,14 +424,17 @@ public partial class SettingsViewModel : ObservableObject
         BaseUrl = settings.BaseUrl;
         ApiKey = settings.ApiKey;
         ModelName = settings.ModelName;
-        Temperature = settings.Temperature;
-        TopP = settings.TopP is > 0f and <= 1.0f ? settings.TopP : 1.0f;
+        Temperature = float.IsFinite(settings.Temperature) ? Math.Clamp(settings.Temperature, 0.0f, 2.0f) : 0.3f;
+        TopP = float.IsFinite(settings.TopP) && settings.TopP is > 0f and <= 1.0f ? settings.TopP : 1.0f;
         MaxTokens = Math.Max(0, settings.MaxTokens);
-        FrequencyPenalty = Math.Clamp(settings.FrequencyPenalty, -2.0f, 2.0f);
+        FrequencyPenalty = float.IsFinite(settings.FrequencyPenalty) ? Math.Clamp(settings.FrequencyPenalty, -2.0f, 2.0f) : 0.0f;
         RequestTimeoutSeconds = Math.Clamp(settings.RequestTimeoutSeconds > 0 ? settings.RequestTimeoutSeconds : 300, 10, 3600);
         MaxChunkWords = settings.MaxChunkWords;
         MaxParallelChapters = Math.Clamp(settings.MaxParallelChapters > 0 ? settings.MaxParallelChapters : 1, 1, 8);
         ContextParagraphCount = settings.ContextParagraphCount;
+        AutoSaveDelaySeconds = double.IsFinite(settings.AutoSaveDelaySeconds) && settings.AutoSaveDelaySeconds > 0
+            ? Math.Clamp(settings.AutoSaveDelaySeconds, 0.2, 60.0)
+            : 1.5;
         CustomSystemPrompt = LoadPromptOrDefault(settings.CustomSystemPrompt, PromptBuilder.DefaultSystemPromptTemplate);
         CustomPolishSystemPrompt = LoadPromptOrDefault(settings.CustomPolishSystemPrompt, PromptBuilder.DefaultPolishSystemPromptTemplate);
         CustomGlossaryPrompt = string.IsNullOrWhiteSpace(settings.CustomGlossaryPrompt)
@@ -456,7 +461,10 @@ public partial class SettingsViewModel : ObservableObject
         CommitTypedModelNames();
 
         _isInitializing = false;
-        _ = RefreshModelsSilentAsync();
+        if (Application.Current != null)
+        {
+            _ = RefreshModelsSilentAsync();
+        }
     }
 
     private static string LoadPromptOrDefault(string? storedPrompt, string defaultTemplate)
@@ -536,6 +544,67 @@ public partial class SettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(CurrentFontFamily));
     }
 
+    public async Task<int> AddCustomFontsFromFilesAsync(IReadOnlyList<string> filePaths)
+    {
+        if (filePaths == null || filePaths.Count == 0) return 0;
+
+        int addedCount = 0;
+        string? lastFamily = null;
+        string? lastError = null;
+        var validFiles = filePaths.Where(p => !string.IsNullOrWhiteSpace(p)).ToList();
+
+        var installed = await Task.Run(() =>
+        {
+            var results = new List<(string FamilyName, string InstalledPath, string? Error)>(validFiles.Count);
+            foreach (string filePath in validFiles)
+            {
+                try
+                {
+                    var (familyName, installedPath) = CustomFontService.InstallFontFile(filePath, _customFontsDirectory);
+                    results.Add((familyName, installedPath, null));
+                }
+                catch (Exception ex)
+                {
+                    results.Add((string.Empty, Path.GetFileName(filePath), ex.Message));
+                }
+            }
+            return results;
+        });
+
+        foreach (var (familyName, installedPath, error) in installed)
+        {
+            if (error != null)
+            {
+                lastError = $"อัปโหลดฟอนต์ \"{installedPath}\" ไม่สำเร็จ: {error}";
+                continue;
+            }
+
+            if (Application.Current != null && !CustomFontRegistry.TryRegisterFontFile(installedPath, out _))
+            {
+                try { if (File.Exists(installedPath)) File.Delete(installedPath); } catch { }
+                lastError = $"ไม่สามารถโหลดฟอนต์ \"{Path.GetFileName(installedPath)}\" ได้ กรุณาตรวจสอบว่าไฟล์ไม่เสียหาย";
+                continue;
+            }
+
+            addedCount++;
+            lastFamily = familyName;
+        }
+
+        if (addedCount > 0)
+        {
+            RefreshCustomFonts(preferSelectFamily: lastFamily);
+            FontStatusMessage = addedCount == 1
+                ? $"เพิ่มฟอนต์ \"{lastFamily}\" แล้ว"
+                : $"เพิ่มฟอนต์ {addedCount} รายการแล้ว (ล่าสุด: \"{lastFamily}\")";
+        }
+        else if (lastError != null)
+        {
+            FontStatusMessage = lastError;
+        }
+
+        return addedCount;
+    }
+
     public bool AddCustomFontFromFile(string filePath)
     {
         try
@@ -564,34 +633,72 @@ public partial class SettingsViewModel : ObservableObject
     {
         if (font == null) return;
 
-        CustomFontService.DeleteCustomFontFamily(font.FamilyName, _customFontsDirectory);
-        if (string.Equals(_settings.EditorFontFamily, font.FamilyName, StringComparison.OrdinalIgnoreCase))
+        try
         {
-            _settings.EditorFontFamily = "Tahoma";
-            if (_customFontsDirectory == null)
+            foreach (string path in font.FilePaths)
             {
-                _settings.Save();
+                CustomFontRegistry.UnregisterFontFile(path);
             }
-        }
+            CustomFontService.DeleteCustomFontFamily(font.FamilyName, _customFontsDirectory);
+            if (string.Equals(_settings.EditorFontFamily, font.FamilyName, StringComparison.OrdinalIgnoreCase))
+            {
+                _settings.EditorFontFamily = "Tahoma";
+                if (_customFontsDirectory == null)
+                {
+                    _settings.Save();
+                }
+            }
 
-        RefreshCustomFonts();
-        FontStatusMessage = $"ลบฟอนต์ \"{font.FamilyName}\" แล้ว";
+            RefreshCustomFonts();
+            FontStatusMessage = $"ลบฟอนต์ \"{font.FamilyName}\" แล้ว";
+        }
+        catch (Exception ex)
+        {
+            FontStatusMessage = $"ลบฟอนต์ไม่สำเร็จ: {ex.Message}";
+        }
+    }
+
+    public void CancelPendingModelRefresh()
+    {
+        var cts = Interlocked.Exchange(ref _modelsCts, null);
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
+        }
     }
 
     public async Task RefreshModelsSilentAsync()
     {
+        var cts = new CancellationTokenSource();
+        var prev = Interlocked.Exchange(ref _modelsCts, cts);
+        if (prev != null)
+        {
+            try { prev.Cancel(); } catch (ObjectDisposedException) { }
+        }
+
         try
         {
-            var client = new LlmClient(BuildDraftSettings());
-            var models = await client.GetModelsAsync();
-            if (models.Count > 0)
+            var draft = BuildDraftSettings();
+            var client = LlmClientFactory?.Invoke(draft) ?? new LlmClient(draft);
+            var models = await client.GetModelsAsync(cts.Token);
+            if (!cts.IsCancellationRequested &&
+                ReferenceEquals(Volatile.Read(ref _modelsCts), cts) &&
+                models.Count > 0)
             {
                 PopulateAvailableModels(models);
             }
         }
+        catch (OperationCanceledException)
+        {
+        }
         catch
         {
             // Ignore silent refresh error on open
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _modelsCts, null, cts);
+            cts.Dispose();
         }
     }
 
@@ -669,11 +776,12 @@ public partial class SettingsViewModel : ObservableObject
         string currentPolishModel = (PolishModelName ?? string.Empty).Trim();
         string currentGlossaryModel = (GlossaryModelName ?? string.Empty).Trim();
 
-        var ordered = new System.Collections.Generic.List<string>();
+        var ordered = new List<string>();
+        var orderedSet = new HashSet<string>(StringComparer.Ordinal);
         foreach (var m in models)
         {
             string id = m.Id?.Trim() ?? string.Empty;
-            if (!string.IsNullOrEmpty(id) && !ordered.Contains(id))
+            if (!string.IsNullOrEmpty(id) && orderedSet.Add(id))
             {
                 ordered.Add(id);
             }
@@ -689,29 +797,30 @@ public partial class SettingsViewModel : ObservableObject
             ? (defaultServerModel ?? string.Empty)
             : currentModel;
 
-        if (!string.IsNullOrEmpty(resolvedModel) && !ordered.Contains(resolvedModel))
+        if (!string.IsNullOrEmpty(resolvedModel) && orderedSet.Add(resolvedModel))
         {
             ordered.Insert(0, resolvedModel);
         }
-        if (!string.IsNullOrEmpty(currentPolishModel) && !ordered.Contains(currentPolishModel))
+        if (!string.IsNullOrEmpty(currentPolishModel) && orderedSet.Add(currentPolishModel))
         {
             ordered.Add(currentPolishModel);
         }
-        if (!string.IsNullOrEmpty(currentGlossaryModel) && !ordered.Contains(currentGlossaryModel))
+        if (!string.IsNullOrEmpty(currentGlossaryModel) && orderedSet.Add(currentGlossaryModel))
         {
             ordered.Add(currentGlossaryModel);
         }
 
         for (int i = AvailableModels.Count - 1; i >= 0; i--)
         {
-            if (!ordered.Contains(AvailableModels[i]))
+            if (!orderedSet.Contains(AvailableModels[i]))
             {
                 AvailableModels.RemoveAt(i);
             }
         }
+        var currentSet = new HashSet<string>(AvailableModels, StringComparer.Ordinal);
         for (int i = 0; i < ordered.Count; i++)
         {
-            if (!AvailableModels.Contains(ordered[i]))
+            if (currentSet.Add(ordered[i]))
             {
                 AvailableModels.Insert(Math.Min(i, AvailableModels.Count), ordered[i]);
             }
@@ -734,9 +843,24 @@ public partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     public void SaveAndClose()
     {
-        IsSaved = true;
-        SaveSettings();
-        RequestClose?.Invoke();
+        if (HasApiKeyError)
+        {
+            SelectedCategoryIndex = 0;
+            ConnectionStatus = ApiKeyErrorMessage;
+            return;
+        }
+
+        try
+        {
+            SaveSettings();
+            IsSaved = true;
+            RequestClose?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            IsSaved = false;
+            ConnectionStatus = $"บันทึกการตั้งค่าไม่สำเร็จ: {ex.Message}";
+        }
     }
 
     public void SaveSettings()
@@ -772,10 +896,10 @@ public partial class SettingsViewModel : ObservableObject
         target.BaseUrl = BaseUrl?.Trim() ?? string.Empty;
         target.ApiKey = AppSettings.SanitizeApiKey(ApiKey, out _, out _);
         target.ModelName = ModelName?.Trim() ?? string.Empty;
-        target.Temperature = (float)Math.Round(Temperature, 2);
-        target.TopP = (float)Math.Round(Math.Clamp(TopP, 0.05f, 1.0f), 2);
+        target.Temperature = float.IsFinite(Temperature) ? (float)Math.Round(Math.Clamp(Temperature, 0.0f, 2.0f), 2) : 0.3f;
+        target.TopP = float.IsFinite(TopP) ? (float)Math.Round(Math.Clamp(TopP, 0.05f, 1.0f), 2) : 1.0f;
         target.MaxTokens = Math.Max(0, MaxTokens);
-        target.FrequencyPenalty = (float)Math.Round(Math.Clamp(FrequencyPenalty, -2.0f, 2.0f), 2);
+        target.FrequencyPenalty = float.IsFinite(FrequencyPenalty) ? (float)Math.Round(Math.Clamp(FrequencyPenalty, -2.0f, 2.0f), 2) : 0.0f;
         target.RequestTimeoutSeconds = Math.Clamp(RequestTimeoutSeconds > 0 ? RequestTimeoutSeconds : 300, 10, 3600);
         target.MaxChunkWords = Math.Clamp(MaxChunkWords > 0 ? MaxChunkWords : 600, 50, 10000);
         target.MaxParallelChapters = Math.Clamp(MaxParallelChapters > 0 ? MaxParallelChapters : 1, 1, 8);
@@ -827,7 +951,9 @@ public partial class SettingsViewModel : ObservableObject
         target.BrightnessLevel = Math.Clamp(BrightnessLevel, 30.0, 100.0);
         target.EditorFontFamily = EditorFontFamily;
         target.EditorFontSize = Math.Clamp(EditorFontSize, AppSettings.MinEditorFontSize, AppSettings.MaxEditorFontSize);
-        target.AutoSaveDelaySeconds = AutoSaveDelaySeconds;
+        target.AutoSaveDelaySeconds = double.IsFinite(AutoSaveDelaySeconds) && AutoSaveDelaySeconds > 0
+            ? Math.Round(Math.Clamp(AutoSaveDelaySeconds, 0.2, 60.0), 1)
+            : 1.5;
         target.MmbScrollSensitivity = Math.Clamp(Math.Round(MmbScrollSensitivity, 1), 0.2, 5.0);
     }
 }

@@ -1,7 +1,7 @@
 # ReadLator Full-Codebase Audit & Optimization Masterplan (v7.18)
 
 > **ขอบเขตการตรวจสอบ:** วิเคราะห์เชิงลึกแบบอ่านโค้ดจริงทุกไฟล์ (43 ไฟล์หลักใน `NovelTranslator.Core` และ `NovelTranslator.App`) ณ เวอร์ชัน **v7.18** (`a184586`) หลังแก้ชุด AI/Translation audit (v7.14–v7.17) และ TTFT + Reasoning Split (v7.18) ครบแล้ว
-> **ความคืบหน้าล่าสุด:** **Wave 1 (v7.19)** แก้ไขครบ **15 / 15 รายการ** (`0/15` → `15/15`, [wave1-test-report.md](file:///d:/Work/Other/ReadLator/wave1-test-report.md)) · **Wave 2 (v7.20)** แก้ไขครบ **6 / 6 รายการ** (`1/18` → `18/18`, [wave2-test-report.md](file:///d:/Work/Other/ReadLator/wave2-test-report.md)) · **Wave 3 (v7.21)** แก้ไขครบ **12 / 12 รายการ** (`0/10` → `10/10`, [wave3-test-report.md](file:///d:/Work/Other/ReadLator/wave3-test-report.md))
+> **ความคืบหน้าล่าสุด:** **Wave 1 (v7.19)** แก้ไขครบ **15 / 15 รายการ** (`0/15` → `15/15`, [wave1-test-report.md](file:///d:/Work/Other/ReadLator/wave1-test-report.md)) · **Wave 2 (v7.20)** แก้ไขครบ **6 / 6 รายการ** (`1/18` → `18/18`, [wave2-test-report.md](file:///d:/Work/Other/ReadLator/wave2-test-report.md)) · **Wave 3 (v7.21)** แก้ไขครบ **12 / 12 รายการ** (`0/10` → `10/10`, [wave3-test-report.md](file:///d:/Work/Other/ReadLator/wave3-test-report.md)) · **Wave 4 (v7.22)** แก้ไขครบ **42 / 42 รายการ** (`0/16` → `16/16`, [wave4-test-report.md](file:///d:/Work/Other/ReadLator/wave4-test-report.md))
 > **เป้าหมาย:** รวบรวม **ทุกช่องโหว่ด้านความปลอดภัย, บั๊กข้อมูลสูญหาย/ไฟล์พัง, Race Condition/Crash, คอขวดความเร็ว/แรม/TTFT, ความเสถียรเมื่อรองรับนิยายขนาดใหญ่ (500–2,000 ตอน / 1,000+ Glossary), และจุดปรับจูน UI** แบบครบจบในไฟล์เดียวสำหรับหยิบไปแก้เป็น Wave ได้ทันที
 
 ---
@@ -35,8 +35,8 @@
 | **11** | ✅ Fixed (v7.19) | Data / Crash | `_autoSaveTimer.Tick` `async void` ไร้ `try/catch` + Fire-and-Forget Save ข้อมูลหาย | `MainViewModel.cs` |
 | **12** | ✅ Fixed (v7.19) | Concurrency / Crash | Cross-Thread `INotifyPropertyChanged` & Data Race บน `Chapter` ใน `Task.Run` | `MainViewModel.cs`, `TranslationPipeline.cs`, `DomainModels.cs` |
 | **13** | ✅ Fixed (v7.19) | Concurrency / UI | `RefreshActiveGlossaryAsync` แก้ Collection นอก UI Thread + Stale Overwrite + Glossary ผิดตอน | `EditorViewModel.cs`, `MainViewModel.cs` |
-| **14** | 🔴 Critical | UI Virtualization | Paragraph Mode ใช้ `ScrollViewer` ครอบ `ItemsControl` สร้าง TextBox นับร้อยพร้อมกัน | `MainWindow.axaml` |
-| **15** | 🔴 Critical | UI Perf / OOM | `SearchReplaceViewModel.PreviewMatchesAsync` สแกนทั้งเรื่องบน UI Thread ไร้เพดาน + Add ทีละตัว | `SearchReplaceViewModel.cs`, `SearchReplaceWindow.axaml` |
+| **14** | ✅ Fixed (v7.22) | UI Virtualization | Paragraph Mode ใช้ `ScrollViewer` ครอบ `ItemsControl` สร้าง TextBox นับร้อยพร้อมกัน | `MainWindow.axaml` |
+| **15** | ✅ Fixed (v7.22) | UI Perf / OOM | `SearchReplaceViewModel.PreviewMatchesAsync` สแกนทั้งเรื่องบน UI Thread ไร้เพดาน + Add ทีละตัว | `SearchReplaceViewModel.cs`, `SearchReplaceWindow.axaml` |
 | **16** | ✅ Fixed (v7.19) | Concurrency / Crash | `CancellationTokenSource` Dispose ชนกัน (`ObjectDisposedException`) ใน Scan & Stop | `MainViewModel.cs` |
 | **17** | 🟠 High | AI Reliability | Pass-2 Polish ชน `finish_reason: length` กับ Chunk ที่ถูก Auto-Split ใน Pass 1 | `TranslationPipeline.cs` |
 | **18** | 🟠 High | AI Reliability / TTFT | Default `ReasoningEffort=Off` ส่ง uncached `"reasoning_effort":"none"` ทุก Chunk & พังบน HTTP 422 | `LlmClient.cs`, `AppSettings.cs` |
@@ -69,33 +69,33 @@
 | **45** | 🟠 High | Perf / Race | `CustomFontService.GetCustomFonts` อ่านดิสก์ซ้ำ O(N²) + `/fonts/{i}` เปลี่ยน Index ระหว่าง Cache | `CustomFontService.cs`, `LocalWifiServer.cs` |
 | **46** | 🟠 High | Concurrency / Leak | `LocalWifiServer` Socket Leak + Use-after-Dispose `_cts` + Cross-Thread ViewModel Read | `LocalWifiServer.cs` |
 | **47** | ✅ Fixed (v7.21) | UI Perf / UX | `RefreshFilteredChapters` ล้างและเพิ่มทีละตัว ทำ Editor ว่าง/เขียนดิสก์/หลุด Caret/หลุด Select | `StoryListViewModel.cs`, `MainViewModel.cs`, `MainWindow.axaml.cs` |
-| **48** | 🟠 High | UI Perf | กดคีย์ & สตรีม `WordByWord` รัน `EstimateWordCount`/`Split`/`UpdateStoryProgress` บน UI Thread รัวๆ | `MainViewModel.cs`, `EditorViewModel.cs` |
+| **48** | ✅ Fixed (v7.22) | UI Perf | กดคีย์ & สตรีม `WordByWord` รัน `EstimateWordCount`/`Split`/`UpdateStoryProgress` บน UI Thread รัวๆ | `MainViewModel.cs`, `EditorViewModel.cs` |
 | **49** | ✅ Fixed (v7.19) | Data Safety | แก้ชื่อตอน (`Title`) ระหว่างกำลังแปลถูกข้ามตอน Save แล้วไม่เคยถูกบันทึกลง DB | `MainViewModel.cs` |
 | **50** | ✅ Fixed (v7.19) | Data Safety | เรียก `_autoSaveTimer.Stop()` โดยไม่ Flush ทำให้แก้ไขที่ค้างบน `SelectedChapter` หายเงียบ | `MainViewModel.cs` |
 | **51** | ✅ Fixed (v7.19) | Reliability / Crash | `PersistInterruptedChapterStatusAsync` โยน Exception ออกจาก `catch` ทำ Batch แครช | `MainViewModel.cs` |
-| **52** | 🟠 High | UI Perf / Disk | เขียนไฟล์ + DPAPI `_settings.Save()` แบบ Sync บน UI Thread ระหว่างลาก Slider / สลับตอน / Reload | `MainViewModel.cs`, `AppSettings.cs` |
-| **53** | 🟠 High | State Corruption | `MainViewModel.ReloadSettings()` ลืมคัดลอก `ReasoningEffort`, `PolishReasoningEffort`, `OllamaKeepAlive` & Mmb Notify | `MainViewModel.cs` |
+| **52** | ✅ Fixed (v7.22) | UI Perf / Disk | เขียนไฟล์ + DPAPI `_settings.Save()` แบบ Sync บน UI Thread ระหว่างลาก Slider / สลับตอน / Reload | `MainViewModel.cs`, `AppSettings.cs` |
+| **53** | ✅ Fixed (v7.22) | State Corruption | `MainViewModel.ReloadSettings()` ลืมคัดลอก `ReasoningEffort`, `PolishReasoningEffort`, `OllamaKeepAlive` & Mmb Notify | `MainViewModel.cs` |
 | **54** | ✅ Fixed (v7.19) | Data / UX | `UndoDeleteChapterAsync` ล้าง Undo Buffer ทิ้งเมื่อกดผิดเรื่อง + `IsSelected` ค้าง | `MainViewModel.cs` |
 | **55** | ✅ Fixed (v7.19) | Concurrency / Data | `RetranslateParagraphInPlaceAsync` & `ScanNewTermsAsync` ข้าม Close Track, Lock และ Reset Status ผิด | `MainViewModel.cs` |
-| **56** | 🟠 High | Concurrency / Perf | `OpenSearchReplaceAsync` ชนการแปลที่กำลังวิ่ง + Reload ทั้งเรื่องแม้กด Esc ปิด | `MainViewModel.cs`, `MainWindow.axaml.cs` |
-| **57** | 🟠 High | Data / UI Perf | `ApplyReplaceAsync` เปิด N Transaction, Regex ซ้ำ 2 รอบ, ไร้ `try/catch` & ไร้ `IsBusy` | `SearchReplaceViewModel.cs` |
-| **58** | 🟠 High | Concurrency / Leak | `SettingsViewModel.RefreshModelsSilentAsync` Race ข้าม Backend + เมิน Factory + Window ค้างในแรม | `SettingsViewModel.cs`, `SettingsWindow.axaml.cs` |
-| **59** | 🟠 High | UI Perf / Crash | `GlossaryViewModel` ลูป O(N²), แจ้งเตือน Collection 1,000+ ครั้ง, CSV Import N-Transaction & `async void` แครช | `GlossaryViewModel.cs`, `GlossaryWindow.axaml.cs` |
-| **60** | 🟠 High | Data Safety / Perf | `CombineSourceParagraphs` ลบช่องว่างไม่สมมาตรกับฝั่งแปล ทำย่อหน้าเยื้องถาวร + Rebuild ทุกคีย์ | `EditorViewModel.cs`, `MainViewModel.cs` |
+| **56** | ✅ Fixed (v7.22) | Concurrency / Perf | `OpenSearchReplaceAsync` ชนการแปลที่กำลังวิ่ง + Reload ทั้งเรื่องแม้กด Esc ปิด | `MainViewModel.cs`, `MainWindow.axaml.cs` |
+| **57** | ✅ Fixed (v7.22) | Data / UI Perf | `ApplyReplaceAsync` เปิด N Transaction, Regex ซ้ำ 2 รอบ, ไร้ `try/catch` & ไร้ `IsBusy` | `SearchReplaceViewModel.cs` |
+| **58** | ✅ Fixed (v7.22) | Concurrency / Leak | `SettingsViewModel.RefreshModelsSilentAsync` Race ข้าม Backend + เมิน Factory + Window ค้างในแรม | `SettingsViewModel.cs`, `SettingsWindow.axaml.cs` |
+| **59** | ✅ Fixed (v7.22) | UI Perf / Crash | `GlossaryViewModel` ลูป O(N²), แจ้งเตือน Collection 1,000+ ครั้ง, CSV Import N-Transaction & `async void` แครช | `GlossaryViewModel.cs`, `GlossaryWindow.axaml.cs` |
+| **60** | ✅ Fixed (v7.22) | Data Safety / Perf | `CombineSourceParagraphs` ลบช่องว่างไม่สมมาตรกับฝั่งแปล ทำย่อหน้าเยื้องถาวร + Rebuild ทุกคีย์ | `EditorViewModel.cs`, `MainViewModel.cs` |
 | **61** | ✅ Fixed (v7.21) | Perf / Scalability | `ImportWebChapterInternalAsync` โหลด 500–2,000 ตอนซ้ำทุกตอนที่นำเข้าเมื่อเปลี่ยนเรื่อง + Sync ซ้ำ 2 รอบ | `MainViewModel.cs` |
-| **62** | 🟠 High | WebView2 Bug | `UnlockCopyProtectionScript` Capture-Phase `stopPropagation()` พัง `mousedown`/`mouseup` บนเว็บ (Cloudflare/เมนู) | `WebView2Host.cs`, `BrowserImportWindow.axaml.cs` |
-| **63** | 🟠 High | Leak / Crash | `BrowserImportWindow` ไม่ Unsubscribe Event + อ่าน `CoreWebView2` หลังปิดหน้าต่างแล้วแครช | `BrowserImportWindow.axaml.cs` |
-| **64** | 🟠 High | Leak / Stability | `WebView2Host` รั่วโฟลเดอร์ `%TEMP%` 5–20MB, Init/Destroy Race, ขาด `ProcessFailed` & Multi-DPI | `WebView2Host.cs` |
-| **65** | 🟠 High | UI Perf / UX | `MainWindow` Scroll Sync เกิด Feedback Loop สั่น + เดิน Visual Tree ทุกเฟรม | `MainWindow.axaml.cs` |
-| **66** | 🟠 High | UI Perf / UX | Streaming Auto-Scroll ทำงานทุก Token โดยไม่สนว่าผู้ใช้เลื่อนขึ้นไปอ่าน + `ReadingContentTextBlock` อัปเดตขณะซ่อน | `MainWindow.axaml.cs`, `MainWindow.axaml` |
-| **67** | 🟠 High | UI Perf | `PointerMoved` / `PointerReleased` ผูก `Tunnel \| Bubble` ทำทั้ง MMB และ Drag รันซ้ำ 2 รอบทุก Pixel | `MainWindow.axaml.cs` |
-| **68** | 🟠 High | Memory / Handle Leak | `MainWindow` รั่ว Event `PropertyChanged`, `DispatcherTimer` และ Win32 `Cursor` Handle | `MainWindow.axaml.cs` |
-| **69** | 🟠 High | Startup Perf | สแกน & Parse ไฟล์ฟอนต์แบบ Sync 3 รอบซ้อนบน UI Thread ก่อน `SplashWindow` โผล่ | `App.axaml.cs`, `CustomFontRegistry.cs`, `MainViewModel.cs` |
-| **70** | 🟠 High | Startup Race | Startup Lifecycle Race (ปิด Splash ก่อนเวลา, Error หลังปิด Splash หาย, ตอนแรกไม่ถูก Select) | `App.axaml.cs`, `MainViewModel.cs`, `MainWindow.axaml.cs` |
+| **62** | ✅ Fixed (v7.22) | WebView2 Bug | `UnlockCopyProtectionScript` Capture-Phase `stopPropagation()` พัง `mousedown`/`mouseup` บนเว็บ (Cloudflare/เมนู) | `WebView2Host.cs`, `BrowserImportWindow.axaml.cs` |
+| **63** | ✅ Fixed (v7.22) | Leak / Crash | `BrowserImportWindow` ไม่ Unsubscribe Event + อ่าน `CoreWebView2` หลังปิดหน้าต่างแล้วแครช | `BrowserImportWindow.axaml.cs` |
+| **64** | ✅ Fixed (v7.22) | Leak / Stability | `WebView2Host` รั่วโฟลเดอร์ `%TEMP%` 5–20MB, Init/Destroy Race, ขาด `ProcessFailed` & Multi-DPI | `WebView2Host.cs` |
+| **65** | ✅ Fixed (v7.22) | UI Perf / UX | `MainWindow` Scroll Sync เกิด Feedback Loop สั่น + เดิน Visual Tree ทุกเฟรม | `MainWindow.axaml.cs` |
+| **66** | ✅ Fixed (v7.22) | UI Perf / UX | Streaming Auto-Scroll ทำงานทุก Token โดยไม่สนว่าผู้ใช้เลื่อนขึ้นไปอ่าน + `ReadingContentTextBlock` อัปเดตขณะซ่อน | `MainWindow.axaml.cs`, `MainWindow.axaml` |
+| **67** | ✅ Fixed (v7.22) | UI Perf | `PointerMoved` / `PointerReleased` ผูก `Tunnel \| Bubble` ทำทั้ง MMB และ Drag รันซ้ำ 2 รอบทุก Pixel | `MainWindow.axaml.cs` |
+| **68** | ✅ Fixed (v7.22) | Memory / Handle Leak | `MainWindow` รั่ว Event `PropertyChanged`, `DispatcherTimer` และ Win32 `Cursor` Handle | `MainWindow.axaml.cs` |
+| **69** | ✅ Fixed (v7.22) | Startup Perf | สแกน & Parse ไฟล์ฟอนต์แบบ Sync 3 รอบซ้อนบน UI Thread ก่อน `SplashWindow` โผล่ | `App.axaml.cs`, `CustomFontRegistry.cs`, `MainViewModel.cs` |
+| **70** | ✅ Fixed (v7.22) | Startup Race | Startup Lifecycle Race (ปิด Splash ก่อนเวลา, Error หลังปิด Splash หาย, ตอนแรกไม่ถูก Select) | `App.axaml.cs`, `MainViewModel.cs`, `MainWindow.axaml.cs` |
 | **71** | ✅ Fixed (v7.19) | Reliability / Crash | ขาด Global Unhandled Exception Handler + มี ~20 `async void` ใน View ที่ไร้ `try/catch` | `Program.cs`, `MainWindow.axaml.cs`, `GlossaryWindow.axaml.cs` |
-| **72** | 🟠 High | UI Perf | Parse HTML (AngleSharp + SmartReader) แบบ Sync บน UI Thread ใน `BrowserImportWindow` | `BrowserImportWindow.axaml.cs` |
-| **73** | 🟠 High | UI Perf | `SettingsWindow` สร้าง Visual Tree ทั้ง 4 หมวดพร้อมกันทันทีที่เปิดหน้าต่าง (TextBox/Combo/Slider นับสิบ) | `SettingsWindow.axaml` |
-| **74** | 🟠 High | UI Bug | Drag-and-Drop จัดเรียงตอนขาด Pointer Capture & Edge Auto-Scroll + Leftover Local `Cursor` | `MainWindow.axaml.cs` |
+| **72** | ✅ Fixed (v7.22) | UI Perf | Parse HTML (AngleSharp + SmartReader) แบบ Sync บน UI Thread ใน `BrowserImportWindow` | `BrowserImportWindow.axaml.cs` |
+| **73** | ✅ Fixed (v7.22) | UI Perf | `SettingsWindow` สร้าง Visual Tree ทั้ง 4 หมวดพร้อมกันทันทีที่เปิดหน้าต่าง (TextBox/Combo/Slider นับสิบ) | `SettingsWindow.axaml` |
+| **74** | ✅ Fixed (v7.22) | UI Bug | Drag-and-Drop จัดเรียงตอนขาด Pointer Capture & Edge Auto-Scroll + Leftover Local `Cursor` | `MainWindow.axaml.cs` |
 | **75** | 🟡 Medium | Quality | `RunTwoPassPolishAsync` ส่งบริบทผิดชิ้นเมื่อข้าม Chunk กลางตอนที่เสร็จแล้ว | `TranslationPipeline.cs` |
 | **76** | 🟡 Medium | Quality / Reliability | Retry รอบสุดท้ายที่ได้ค่าว่างหรือวนลูป เขียนทับคำแปลรอบก่อนหน้าที่มีข้อความใช้ได้ | `TranslationPipeline.cs` |
 | **77** | 🟡 Medium | Reliability | `RetranslateParagraphAsync` ไม่มี Auto-Split fallback เมื่อชน `finish_reason: length` | `TranslationPipeline.cs` |
@@ -125,27 +125,27 @@
 | **101** | 🟡 Medium | Reliability / Data | `CustomFontService` เมิน `encodingId`, ทับไฟล์ฟอนต์ชื่อชนกัน & ลบไม่ครบเมื่อไฟล์โดนล็อก | `CustomFontService.cs` |
 | **102** | 🟡 Medium | Security / Offline | `MobileExportService` แทรก `DEFAULT_FONT_KEY`/CSS ไม่ Escape & โหลด Google Fonts จากเน็ต | `MobileExportService.cs` |
 | **103** | ✅ Fixed (v7.21) | Data Safety | `NovelDatabase.Initialize` Drop/Create Trigger นอก Transaction & Backfill ไม่ซ่อม Drift | `NovelDatabase.cs` |
-| **104** | 🟡 Medium | Concurrency / State | `ParallelBatchContext` แครชถ้ามี Chapter ID ซ้ำ & นับตอน Error/Cancel เป็น "เสร็จ" | `MainViewModel.cs` |
-| **105** | 🟡 Medium | State Corruption | `OnSelectedChapterChanged(null)` ไม่ล้าง `Editor.ParagraphPairs` & `ActiveGlossary` | `MainViewModel.cs` |
-| **106** | 🟡 Medium | Concurrency / Data | `InsertChapterBeforeAsync`/`AfterAsync` ขาด Guard `IsTranslating` & ไม่ Flush Save ก่อนสลับ | `MainViewModel.cs` |
-| **107** | 🟡 Medium | UI Perf / State | `ReorderChaptersAsync` O(N×M), คืน `IsSelected` ให้ตอนที่ถูกกรองซ่อน & ไม่แจ้ง Update นับจำนวน | `MainViewModel.cs` |
-| **108** | 🟡 Medium | Perf / Crash | `DeleteChapterAsync` & `ImportTxtFilesAsync` ยิง N Transaction, ไร้ `try/catch` & ไม่จำ Story ก่อน Await | `MainViewModel.cs` |
-| **109** | 🟡 Medium | Data / Crash | Export/Backup/Restore/Wi-Fi ขาด `try/catch`, ขาด `SanitizeFileName`, และ `Restore` ไม่ล้าง Cache/Server | `MainViewModel.cs` |
+| **104** | ✅ Fixed (v7.22) | Concurrency / State | `ParallelBatchContext` แครชถ้ามี Chapter ID ซ้ำ & นับตอน Error/Cancel เป็น "เสร็จ" | `MainViewModel.cs` |
+| **105** | ✅ Fixed (v7.22) | State Corruption | `OnSelectedChapterChanged(null)` ไม่ล้าง `Editor.ParagraphPairs` & `ActiveGlossary` | `MainViewModel.cs` |
+| **106** | ✅ Fixed (v7.22) | Concurrency / Data | `InsertChapterBeforeAsync`/`AfterAsync` ขาด Guard `IsTranslating` & ไม่ Flush Save ก่อนสลับ | `MainViewModel.cs` |
+| **107** | ✅ Fixed (v7.22) | UI Perf / State | `ReorderChaptersAsync` O(N×M), คืน `IsSelected` ให้ตอนที่ถูกกรองซ่อน & ไม่แจ้ง Update นับจำนวน | `MainViewModel.cs` |
+| **108** | ✅ Fixed (v7.22) | Perf / Crash | `DeleteChapterAsync` & `ImportTxtFilesAsync` ยิง N Transaction, ไร้ `try/catch` & ไม่จำ Story ก่อน Await | `MainViewModel.cs` |
+| **109** | ✅ Fixed (v7.22) | Data / Crash | Export/Backup/Restore/Wi-Fi ขาด `try/catch`, ขาด `SanitizeFileName`, และ `Restore` ไม่ล้าง Cache/Server | `MainViewModel.cs` |
 | **110** | ✅ Fixed (v7.21) | Crash / Perf | `LoadInitialDataAsync` ไร้ `try/catch` + โหลดเรื่องใส่ 2,000 ตอนทีละตัว (4,000+ Events) | `MainViewModel.cs` |
-| **111** | 🟡 Medium | UI Performance | `SelectedChaptersCount` สแกน LINQ ซ้ำ 4–7 รอบ/คลิก & `ReadingChapterPositionText` รันทุกคีย์ | `MainViewModel.cs` |
-| **112** | 🟡 Medium | Crash / Data | `SettingsViewModel`: ลบฟอนต์ไร้ `try/catch`, ขาด Clamp `Temperature`/`AutoSaveDelay`, ยอม Save Key พัง | `SettingsViewModel.cs` |
-| **113** | 🟡 Medium | Crash / Perf | `GlossaryViewModel`: NRE ถ้าคอลัมน์เป็น NULL, Cast Enum `-1` ลง DB, แก้ 1 ตัวโหลดใหม่ทั้งตาราง | `GlossaryViewModel.cs` |
-| **114** | 🟡 Medium | Startup | โหลดแพ็กเกจ `Avalonia.Fonts.Inter` และ `.WithInterFont()` ทั้งที่แอปไม่เคยใช้ฟอนต์ Inter | `Program.cs`, `NovelTranslator.App.csproj` |
-| **115** | 🟡 Medium | UI Bug / Perf | MMB Auto-Scroll ลบ `Cursor="Hand"` เดิมถาวร, เรียก Resource 4×/MouseMove & ความเร็วขึ้นกับ FPS | `MainWindow.axaml.cs` |
-| **116** | 🟡 Medium | UI Perf | `CheckAndShowGlossaryPopup` โพสต์ Dispatcher ทุกคีย์ที่ปล่อยแม้ไม่ได้คลุมคำ + คำนวณ Rect ทิ้งเปล่า | `MainWindow.axaml.cs` |
-| **117** | 🟡 Medium | UI Perf / Race | `ChapterListBox` สร้าง `TextBox` ซ่อนทุกแถว + ใช้ `async void` `Task.Delay(30)` โฟกัส | `MainWindow.axaml`, `MainWindow.axaml.cs` |
-| **118** | 🟡 Medium | UI Bug | `MainWindow` Layout ชนกัน (`ApplyEditorFont` ทับ Binding, Header กับ Splitter แยก Grid, ความกว้าง Sidebar หาย) | `MainWindow.axaml`, `MainWindow.axaml.cs` |
-| **119** | 🟡 Medium | Validation / UX | `SettingsWindow` ผูก TextBox กับ `float/int` ตรงๆ (เลขทศนิยมเพี้ยน/Error เงียบ) & Shortcut อัดปุ่มเดี่ยวได้ | `SettingsWindow.axaml`, `SettingsWindow.axaml.cs` |
-| **120** | 🟡 Medium | UI Perf / Leak | `OnUploadFontClicked` บล็อก UI ทีละไฟล์ & `CustomFontRegistry` โหลดฟอนต์ซ้ำโดยไม่ Dedup | `SettingsWindow.axaml.cs`, `CustomFontRegistry.cs` |
-| **121** | 🟡 Medium | UI Perf / Leak | `GlossaryWindow`: ลูป `Ctrl+A`, Sync CSV Export, ไม่ Unsubscribe Event & DataGrid ขาด `x:DataType` | `GlossaryWindow.axaml`, `GlossaryWindow.axaml.cs` |
-| **122** | 🟡 Medium | Crash / Leak | ใช้ `IStorageFile.Path.LocalPath` แทน `TryGetLocalPath()` และไม่ `Dispose` ไฟล์ Picker Handle | `MainWindow.axaml.cs`, `GlossaryWindow.axaml.cs` |
-| **123** | 🟡 Medium | UI Bug | เรียก `BeginMoveDrag(e)` บนหัว Dialog 4 หน้าต่างโดยไม่เช็ก `IsLeftButtonPressed` | `MainWindow.axaml.cs`, `SettingsWindow.axaml.cs`, ฯลฯ |
-| **124** | 🟡 Medium | Validation / Crash | `FirstRunWindow` ขาดตรวจรูปแบบ URL, `_settings.Save()` ไร้ `try/catch` & กด Esc/Enter ไม่ได้ | `FirstRunWindow.axaml.cs` |
+| **111** | ✅ Fixed (v7.22) | UI Performance | `SelectedChaptersCount` สแกน LINQ ซ้ำ 4–7 รอบ/คลิก & `ReadingChapterPositionText` รันทุกคีย์ | `MainViewModel.cs` |
+| **112** | ✅ Fixed (v7.22) | Crash / Data | `SettingsViewModel`: ลบฟอนต์ไร้ `try/catch`, ขาด Clamp `Temperature`/`AutoSaveDelay`, ยอม Save Key พัง | `SettingsViewModel.cs` |
+| **113** | ✅ Fixed (v7.22) | Crash / Perf | `GlossaryViewModel`: NRE ถ้าคอลัมน์เป็น NULL, Cast Enum `-1` ลง DB, แก้ 1 ตัวโหลดใหม่ทั้งตาราง | `GlossaryViewModel.cs` |
+| **114** | ✅ Fixed (v7.22) | Startup | โหลดแพ็กเกจ `Avalonia.Fonts.Inter` และ `.WithInterFont()` ทั้งที่แอปไม่เคยใช้ฟอนต์ Inter | `Program.cs`, `NovelTranslator.App.csproj` |
+| **115** | ✅ Fixed (v7.22) | UI Bug / Perf | MMB Auto-Scroll ลบ `Cursor="Hand"` เดิมถาวร, เรียก Resource 4×/MouseMove & ความเร็วขึ้นกับ FPS | `MainWindow.axaml.cs` |
+| **116** | ✅ Fixed (v7.22) | UI Perf | `CheckAndShowGlossaryPopup` โพสต์ Dispatcher ทุกคีย์ที่ปล่อยแม้ไม่ได้คลุมคำ + คำนวณ Rect ทิ้งเปล่า | `MainWindow.axaml.cs` |
+| **117** | ✅ Fixed (v7.22) | UI Perf / Race | `ChapterListBox` สร้าง `TextBox` ซ่อนทุกแถว + ใช้ `async void` `Task.Delay(30)` โฟกัส | `MainWindow.axaml`, `MainWindow.axaml.cs` |
+| **118** | ✅ Fixed (v7.22) | UI Bug | `MainWindow` Layout ชนกัน (`ApplyEditorFont` ทับ Binding, Header กับ Splitter แยก Grid, ความกว้าง Sidebar หาย) | `MainWindow.axaml`, `MainWindow.axaml.cs` |
+| **119** | ✅ Fixed (v7.22) | Validation / UX | `SettingsWindow` ผูก TextBox กับ `float/int` ตรงๆ (เลขทศนิยมเพี้ยน/Error เงียบ) & Shortcut อัดปุ่มเดี่ยวได้ | `SettingsWindow.axaml`, `SettingsWindow.axaml.cs` |
+| **120** | ✅ Fixed (v7.22) | UI Perf / Leak | `OnUploadFontClicked` บล็อก UI ทีละไฟล์ & `CustomFontRegistry` โหลดฟอนต์ซ้ำโดยไม่ Dedup | `SettingsWindow.axaml.cs`, `CustomFontRegistry.cs` |
+| **121** | ✅ Fixed (v7.22) | UI Perf / Leak | `GlossaryWindow`: ลูป `Ctrl+A`, Sync CSV Export, ไม่ Unsubscribe Event & DataGrid ขาด `x:DataType` | `GlossaryWindow.axaml`, `GlossaryWindow.axaml.cs` |
+| **122** | ✅ Fixed (v7.22) | Crash / Leak | ใช้ `IStorageFile.Path.LocalPath` แทน `TryGetLocalPath()` และไม่ `Dispose` ไฟล์ Picker Handle | `MainWindow.axaml.cs`, `GlossaryWindow.axaml.cs` |
+| **123** | ✅ Fixed (v7.22) | UI Bug | เรียก `BeginMoveDrag(e)` บนหัว Dialog 4 หน้าต่างโดยไม่เช็ก `IsLeftButtonPressed` | `MainWindow.axaml.cs`, `SettingsWindow.axaml.cs`, ฯลฯ |
+| **124** | ✅ Fixed (v7.22) | Validation / Crash | `FirstRunWindow` ขาดตรวจรูปแบบ URL, `_settings.Save()` ไร้ `try/catch` & กด Esc/Enter ไม่ได้ | `FirstRunWindow.axaml.cs` |
 | **125** | 🟢 Low | Memory / Perf | `LlmClient` Re-Serialize JSON ซ้ำใน Retry และถือ `currentJson` ก้อนใหญ่ไว้ตลอด Stream | `LlmClient.cs` |
 | **126** | 🟢 Low | Reliability | `BuildEndpointUrl` ทำ URL ที่มี Query String (เช่น Azure OpenAI) พัง & `PrewarmConnectionAsync` ไม่ใส่ Auth Header | `LlmClient.cs` |
 | **127** | 🟢 Low | Perf / Memory | `CleanPreamble` รัน Regex `<think>` แม้ไม่มี `<`, Split Prefix ซ้ำ & Normalize `\r\n` 2 รอบ | `OutputValidator.cs` |
@@ -483,6 +483,6 @@
 | **✅ Wave 1 (v7.19)** | **กันแครช & ข้อมูลหาย (Critical Data/Race) — 15/15 ผ่าน ([wave1-test-report.md](file:///d:/Work/Other/ReadLator/wave1-test-report.md))** | `#1, #3, #4, #9, #10, #11, #12, #13, #16, #49, #50, #51, #54, #55, #71` |
 | **✅ Wave 2 (v7.20)** | **อุดช่องโหว่ความปลอดภัย (Security) — 18/18 ผ่าน ([wave2-test-report.md](file:///d:/Work/Other/ReadLator/wave2-test-report.md))** | `#5, #6, #7, #40, #44, #90` |
 | **✅ Wave 3 (v7.21)** | **ความเร็ว SQLite & นิยาย 500–2,000 ตอน (Scalability) — 10/10 ผ่าน ([wave3-test-report.md](file:///d:/Work/Other/ReadLator/wave3-test-report.md))** | `#2, #36, #37, #38, #47, #61, #89, #91, #93, #94, #103, #110` |
-| **Wave 4** | **ลื่นไหลหน้าจอ UI, Virtualization, Streaming & Leaks** | `#14, #15, #48, #52, #53, #56–#70, #72–#74, #104–#124` |
+| **✅ Wave 4 (v7.22)** | **ลื่นไหลหน้าจอ UI, Virtualization, Streaming & Leaks — 16/16 ผ่าน ([wave4-test-report.md](file:///d:/Work/Other/ReadLator/wave4-test-report.md))** | `#14, #15, #48, #52, #53, #56–#70, #72–#74, #104–#124` |
 | **Wave 5** | **เพิ่มความเร็ว AI (KV-Cache/SSE/TTFT) & คุณภาพคำแปล** | `#17–#35, #75–#88, #125–#129` |
 | **Wave 6** | **ส่งออกมือถือ/ฟอนต์/เว็บ & เก็บงานละเอียด** | `#8, #39, #41–#43, #45, #46, #92, #95–#102, #130–#140` |

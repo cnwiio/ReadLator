@@ -40,18 +40,35 @@ public partial class GlossaryWindow : Window
                 _isSyncingSelection = false;
             }
         };
-        Loaded += async (_, _) =>
+        Loaded += OnWindowLoaded;
+    }
+
+    private async void OnWindowLoaded(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not GlossaryViewModel viewModel) return;
+        try
         {
-            try
-            {
-                await viewModel.LoadEntriesAsync();
-            }
-            catch (Exception ex)
-            {
-                App.LogUnhandledException("GlossaryWindow.Loaded", ex);
-                viewModel.StatusMessage = $"โหลดคำศัพท์ไม่สำเร็จ · {ex.Message}";
-            }
-        };
+            await viewModel.LoadEntriesAsync();
+        }
+        catch (Exception ex)
+        {
+            App.LogUnhandledException("GlossaryWindow.Loaded", ex);
+            viewModel.StatusMessage = $"โหลดคำศัพท์ไม่สำเร็จ · {ex.Message}";
+        }
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        Loaded -= OnWindowLoaded;
+        GlossaryDataGrid.SelectionChanged -= OnGlossarySelectionChanged;
+        RemoveHandler(KeyDownEvent, OnWindowKeyDown);
+        if (DataContext is GlossaryViewModel vm)
+        {
+            vm.RequestClose = null;
+            vm.RequestConfirmDialog = null;
+            vm.RequestClearGridSelection = null;
+        }
+        base.OnClosed(e);
     }
 
     private void OnGlossarySelectionChanged(object? sender, SelectionChangedEventArgs e)
@@ -81,11 +98,7 @@ public partial class GlossaryWindow : Window
             _isSyncingSelection = true;
             try
             {
-                GlossaryDataGrid.SelectedItems.Clear();
-                foreach (var entry in ViewModel.Entries)
-                {
-                    GlossaryDataGrid.SelectedItems.Add(entry);
-                }
+                GlossaryDataGrid.SelectAll();
             }
             finally
             {
@@ -111,7 +124,10 @@ public partial class GlossaryWindow : Window
 
     private void OnTitleBarPointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        BeginMoveDrag(e);
+        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            BeginMoveDrag(e);
+        }
     }
 
     private void OnCloseClicked(object? sender, RoutedEventArgs e)
@@ -139,7 +155,8 @@ public partial class GlossaryWindow : Window
 
             if (files.Count > 0)
             {
-                string? path = files[0].TryGetLocalPath();
+                using var file = files[0];
+                string? path = file.TryGetLocalPath();
                 if (!string.IsNullOrWhiteSpace(path))
                 {
                     await ViewModel.ImportCsvAsync(path);
@@ -161,7 +178,7 @@ public partial class GlossaryWindow : Window
             var topLevel = GetTopLevel(this);
             if (topLevel == null) return;
 
-            var file = await topLevel.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            using var file = await topLevel.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
             {
                 Title = "บันทึกไฟล์ Glossary CSV",
                 DefaultExtension = "csv",
@@ -177,7 +194,7 @@ public partial class GlossaryWindow : Window
                 string? path = file.TryGetLocalPath();
                 if (!string.IsNullOrWhiteSpace(path))
                 {
-                    ViewModel.ExportCsv(path);
+                    await ViewModel.ExportCsvAsync(path);
                 }
             }
         }

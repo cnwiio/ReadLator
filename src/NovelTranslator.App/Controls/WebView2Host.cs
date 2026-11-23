@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Platform;
+using Avalonia.Threading;
 using Microsoft.Web.WebView2.Core;
 using NovelTranslator.Core.Export;
 
@@ -14,6 +15,8 @@ namespace NovelTranslator.App.Controls;
 
 public sealed class WebView2Host : NativeControlHost
 {
+    private const string TempDirPrefix = "NovelTranslator_WebView2_";
+
     public const string UnlockCopyProtectionScript = @"
 (() => {
     try {
@@ -25,7 +28,7 @@ public sealed class WebView2Host : NativeControlHost
         }
         if (!window.__ntCopyUnlocked) {
             window.__ntCopyUnlocked = true;
-            const events = ['copy', 'cut', 'contextmenu', 'selectstart', 'dragstart', 'mousedown', 'mouseup'];
+            const events = ['copy', 'cut', 'contextmenu', 'selectstart', 'dragstart'];
             for (const ev of events) {
                 window.addEventListener(ev, e => e.stopPropagation(), true);
                 document.addEventListener(ev, e => e.stopPropagation(), true);
@@ -46,19 +49,49 @@ public sealed class WebView2Host : NativeControlHost
     private CoreWebView2Controller? _controller;
     private string? _tempUserDataDir;
     private bool _isInitializing;
+    private bool _isDestroyed;
+    private TopLevel? _subscribedTopLevel;
     private readonly ConcurrentDictionary<string, TaskCompletionSource<string?>> _pendingFetches = new(StringComparer.Ordinal);
 
     public CoreWebView2? CoreWebView2 => _controller?.CoreWebView2;
     public event Action? CoreWebView2Ready;
+    public event Action<string>? ProcessFailedNotice;
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        _subscribedTopLevel = TopLevel.GetTopLevel(this);
+        if (_subscribedTopLevel != null)
+        {
+            _subscribedTopLevel.ScalingChanged += OnTopLevelScalingChanged;
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        if (_subscribedTopLevel != null)
+        {
+            _subscribedTopLevel.ScalingChanged -= OnTopLevelScalingChanged;
+            _subscribedTopLevel = null;
+        }
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void OnTopLevelScalingChanged(object? sender, EventArgs e)
+    {
+        UpdateBounds(Bounds.Size);
+    }
 
     protected override IPlatformHandle CreateNativeControlCore(IPlatformHandle parent)
     {
+        _isDestroyed = false;
         _hostHandle = base.CreateNativeControlCore(parent);
         return _hostHandle;
     }
 
     protected override void DestroyNativeControlCore(IPlatformHandle control)
     {
+        _isDestroyed = true;
         foreach (string key in _pendingFetches.Keys)
         {
             if (_pendingFetches.TryRemove(key, out var pending))
@@ -74,6 +107,7 @@ public sealed class WebView2Host : NativeControlHost
                 if (_controller.CoreWebView2 != null)
                 {
                     _controller.CoreWebView2.WebMessageReceived -= OnWebMessageReceived;
+                    _controller.CoreWebView2.ProcessFailed -= OnWebViewProcessFailed;
                 }
                 _controller.Close();
             }
@@ -84,7 +118,8 @@ public sealed class WebView2Host : NativeControlHost
             _controller = null;
         }
 
-        CleanupTempUserData();
+        CleanupTempUserData(_tempUserDataDir);
+        _tempUserDataDir = null;
         _hostHandle = null;
         base.DestroyNativeControlCore(control);
     }
@@ -98,23 +133,26 @@ public sealed class WebView2Host : NativeControlHost
 
     public async Task InitializeAsync(string? initialUrl = null)
     {
-        if (_controller != null || _isInitializing || _hostHandle == null) return;
+        if (_controller != null || _isInitializing || _isDestroyed || _hostHandle == null) return;
         _isInitializing = true;
+        string? localTempDir = null;
 
         try
         {
             IntPtr handle = _hostHandle.Handle;
-            _tempUserDataDir = Path.Combine(
+            localTempDir = Path.Combine(
                 Path.GetTempPath(),
-                "NovelTranslator_WebView2_" + Guid.NewGuid().ToString("N"));
+                TempDirPrefix + Guid.NewGuid().ToString("N"));
+            _tempUserDataDir = localTempDir;
 
             var env = await CoreWebView2Environment.CreateAsync(
                 browserExecutableFolder: null,
-                userDataFolder: _tempUserDataDir);
+                userDataFolder: localTempDir);
 
-            if (_hostHandle == null)
+            if (_isDestroyed || _hostHandle == null)
             {
-                CleanupTempUserData();
+                CleanupTempUserData(localTempDir);
+                _tempUserDataDir = null;
                 return;
             }
 
@@ -122,17 +160,35 @@ public sealed class WebView2Host : NativeControlHost
             options.IsInPrivateModeEnabled = true;
 
             var controller = await env.CreateCoreWebView2ControllerAsync(handle, options);
-            if (_hostHandle == null)
+            if (_isDestroyed || _hostHandle == null)
             {
-                controller.Close();
-                CleanupTempUserData();
+                try { controller.Close(); } catch { }
+                CleanupTempUserData(localTempDir);
+                _tempUserDataDir = null;
                 return;
             }
 
             _controller = controller;
             controller.CoreWebView2.Settings.IsWebMessageEnabled = true;
             controller.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
+            controller.CoreWebView2.ProcessFailed += OnWebViewProcessFailed;
             await controller.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(UnlockCopyProtectionScript);
+
+            if (_isDestroyed || _controller == null)
+            {
+                try
+                {
+                    controller.CoreWebView2.WebMessageReceived -= OnWebMessageReceived;
+                    controller.CoreWebView2.ProcessFailed -= OnWebViewProcessFailed;
+                    controller.Close();
+                }
+                catch { }
+                _controller = null;
+                CleanupTempUserData(localTempDir);
+                _tempUserDataDir = null;
+                return;
+            }
+
             UpdateBounds(Bounds.Size);
             _controller.IsVisible = true;
 
@@ -143,10 +199,31 @@ public sealed class WebView2Host : NativeControlHost
                 Navigate(initialUrl);
             }
         }
+        catch
+        {
+            CleanupTempUserData(localTempDir);
+            if (string.Equals(_tempUserDataDir, localTempDir, StringComparison.OrdinalIgnoreCase))
+            {
+                _tempUserDataDir = null;
+            }
+            throw;
+        }
         finally
         {
             _isInitializing = false;
         }
+    }
+
+    private void OnWebViewProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs e)
+    {
+        string reason = e.ProcessFailedKind.ToString();
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_isDestroyed)
+            {
+                ProcessFailedNotice?.Invoke($"ตัวประมวลผลเบราว์เซอร์หยุดทำงาน ({reason}) — กรุณาโหลดหน้าเว็บใหม่อีกครั้ง");
+            }
+        });
     }
 
     public bool Navigate(string url)
@@ -344,15 +421,13 @@ public sealed class WebView2Host : NativeControlHost
         _controller.Bounds = new System.Drawing.Rectangle(0, 0, w, h);
     }
 
-    private void CleanupTempUserData()
+    private static void CleanupTempUserData(string? dir)
     {
-        if (string.IsNullOrEmpty(_tempUserDataDir)) return;
-        string dir = _tempUserDataDir;
-        _tempUserDataDir = null;
+        if (string.IsNullOrEmpty(dir)) return;
 
         _ = Task.Run(async () =>
         {
-            for (int i = 0; i < 5; i++)
+            for (int i = 0; i < 6; i++)
             {
                 try
                 {
@@ -361,9 +436,38 @@ public sealed class WebView2Host : NativeControlHost
                 }
                 catch
                 {
-                    await Task.Delay(400);
+                    await Task.Delay(500);
                 }
             }
         });
+    }
+
+    public static void CleanupStaleTempUserDataFolders(string? tempRootOverride = null, TimeSpan? minAge = null)
+    {
+        try
+        {
+            string root = string.IsNullOrWhiteSpace(tempRootOverride) ? Path.GetTempPath() : tempRootOverride;
+            if (!Directory.Exists(root)) return;
+
+            TimeSpan threshold = minAge ?? TimeSpan.FromMinutes(30);
+            DateTime cutoffUtc = DateTime.UtcNow - threshold;
+            foreach (string dir in Directory.EnumerateDirectories(root, $"{TempDirPrefix}*"))
+            {
+                try
+                {
+                    if (threshold <= TimeSpan.Zero || Directory.GetLastWriteTimeUtc(dir) <= cutoffUtc)
+                    {
+                        Directory.Delete(dir, recursive: true);
+                    }
+                }
+                catch
+                {
+                    // Skip folders locked by running Edge processes
+                }
+            }
+        }
+        catch
+        {
+        }
     }
 }

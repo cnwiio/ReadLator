@@ -50,8 +50,8 @@
                         </ComboBox>
 
                         <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="8,0,0,0" HorizontalAlignment="Right">
-                            <Button Content="ดูตัวอย่างจุดที่พบ" Classes="ghost" Command="{Binding PreviewMatchesCommand}" Height="32" FontSize="12" Padding="14,0" VerticalContentAlignment="Center" />
-                            <Button Content="แทนที่ทั้งหมด" Classes="primary" Command="{Binding ApplyReplaceCommand}" Height="32" FontSize="12" Padding="18,0" VerticalContentAlignment="Center" />
+                            <Button Content="ดูตัวอย่างจุดที่พบ" Classes="ghost" Command="{Binding PreviewMatchesCommand}" IsEnabled="{Binding !IsBusy}" Height="32" FontSize="12" Padding="14,0" VerticalContentAlignment="Center" />
+                            <Button Content="แทนที่ทั้งหมด" Classes="primary" Command="{Binding ApplyReplaceCommand}" IsEnabled="{Binding !IsBusy}" Height="32" FontSize="12" Padding="18,0" VerticalContentAlignment="Center" />
                         </StackPanel>
                     </Grid>
                 </Border>

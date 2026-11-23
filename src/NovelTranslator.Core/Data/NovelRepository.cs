@@ -176,6 +176,42 @@ public class NovelRepository
     public Task DeleteChapterAsync(long id) => RunDbAsync(conn =>
         conn.ExecuteAsync("DELETE FROM Chapters WHERE Id = @Id", new { Id = id }));
 
+    public Task DeleteChaptersAsync(IEnumerable<long> ids)
+    {
+        var idList = ids.Distinct().ToList();
+        if (idList.Count == 0) return Task.CompletedTask;
+
+        return RunDbAsync(async conn =>
+        {
+            using var transaction = conn.BeginTransaction(deferred: false);
+            await conn.ExecuteAsync(
+                "DELETE FROM Chapters WHERE Id = @Id",
+                idList.Select(id => new { Id = id }),
+                transaction);
+            transaction.Commit();
+        });
+    }
+
+    public Task InsertChaptersBatchAsync(IEnumerable<Chapter> chapters)
+    {
+        var list = chapters.ToList();
+        if (list.Count == 0) return Task.CompletedTask;
+
+        return RunDbAsync(async conn =>
+        {
+            using var transaction = conn.BeginTransaction(deferred: false);
+            const string sql = @"
+                INSERT INTO Chapters (StoryId, Ordinal, Title, OriginalText, TranslatedText, Status, UpdatedAt)
+                VALUES (@StoryId, @Ordinal, @Title, @OriginalText, @TranslatedText, @Status, @UpdatedAt);
+                SELECT last_insert_rowid();";
+            foreach (var chapter in list)
+            {
+                chapter.Id = await conn.ExecuteScalarAsync<long>(sql, chapter, transaction);
+            }
+            transaction.Commit();
+        });
+    }
+
     public async Task<long> RestoreChapterWithChunksAsync(Chapter chapter, IEnumerable<ChapterChunk> chunks)
     {
         var chunkList = chunks.ToList();
@@ -378,6 +414,9 @@ public class NovelRepository
 
     public async Task<long> InsertGlossaryEntryAsync(GlossaryEntry entry)
     {
+        entry.SourceTerm = entry.SourceTerm?.Trim() ?? string.Empty;
+        entry.TargetTerm ??= string.Empty;
+        entry.Notes ??= string.Empty;
         const string sql = @"
             INSERT INTO GlossaryEntries (StoryId, SourceTerm, TargetTerm, Category, Notes)
             VALUES (@StoryId, @SourceTerm, @TargetTerm, @Category, @Notes);
@@ -386,14 +425,17 @@ public class NovelRepository
         return entry.Id;
     }
 
-    public Task UpdateGlossaryEntryAsync(GlossaryEntry entry) => RunDbAsync(conn =>
+    public Task UpdateGlossaryEntryAsync(GlossaryEntry entry)
     {
+        entry.SourceTerm = entry.SourceTerm?.Trim() ?? string.Empty;
+        entry.TargetTerm ??= string.Empty;
+        entry.Notes ??= string.Empty;
         const string sql = @"
             UPDATE GlossaryEntries
             SET SourceTerm = @SourceTerm, TargetTerm = @TargetTerm, Category = @Category, Notes = @Notes
             WHERE Id = @Id";
-        return conn.ExecuteAsync(sql, entry);
-    });
+        return RunDbAsync(conn => conn.ExecuteAsync(sql, entry));
+    }
 
     public Task DeleteGlossaryEntryAsync(long id) => RunDbAsync(conn =>
         conn.ExecuteAsync("DELETE FROM GlossaryEntries WHERE Id = @Id", new { Id = id }));
@@ -460,6 +502,8 @@ public class NovelRepository
                     if (!seen.Add(key)) continue;
 
                     entry.SourceTerm = key;
+                    entry.TargetTerm ??= string.Empty;
+                    entry.Notes ??= string.Empty;
                     entry.Id = await conn.ExecuteScalarAsync<long>(sql, entry, transaction);
                     inserted.Add(entry);
                 }
@@ -474,13 +518,109 @@ public class NovelRepository
         }
     }
 
+    public async Task<(int UpdatedCount, List<GlossaryEntry> Inserted)> BulkUpsertGlossaryEntriesAsync(
+        IEnumerable<GlossaryEntry> toUpdate,
+        IEnumerable<GlossaryEntry> toInsert)
+    {
+        var updateList = toUpdate.ToList();
+        var insertList = toInsert.ToList();
+        if (updateList.Count == 0 && insertList.Count == 0)
+        {
+            return (0, new List<GlossaryEntry>());
+        }
+
+        await GlossaryWriteLock.WaitAsync();
+        try
+        {
+            return await RunDbAsync(async conn =>
+            {
+                int updatedCount = 0;
+                var inserted = new List<GlossaryEntry>();
+                using var transaction = conn.BeginTransaction(deferred: false);
+
+                const string updateSql = @"
+                    UPDATE GlossaryEntries
+                    SET SourceTerm = @SourceTerm, TargetTerm = @TargetTerm, Category = @Category, Notes = @Notes
+                    WHERE Id = @Id";
+                foreach (var entry in updateList)
+                {
+                    entry.SourceTerm = entry.SourceTerm?.Trim() ?? string.Empty;
+                    entry.TargetTerm ??= string.Empty;
+                    entry.Notes ??= string.Empty;
+                    await conn.ExecuteAsync(updateSql, entry, transaction);
+                    updatedCount++;
+                }
+
+                if (insertList.Count > 0)
+                {
+                    var existingByStory = new Dictionary<long, HashSet<string>>();
+                    foreach (var storyId in insertList.Select(e => e.StoryId).Distinct())
+                    {
+                        var terms = await conn.QueryAsync<string>(
+                            "SELECT SourceTerm FROM GlossaryEntries WHERE StoryId = @StoryId",
+                            new { StoryId = storyId },
+                            transaction);
+                        existingByStory[storyId] = new HashSet<string>(
+                            terms.Select(t => t.Trim()).Where(t => !string.IsNullOrEmpty(t)),
+                            StringComparer.OrdinalIgnoreCase);
+                    }
+
+                    const string insertSql = @"
+                        INSERT INTO GlossaryEntries (StoryId, SourceTerm, TargetTerm, Category, Notes)
+                        VALUES (@StoryId, @SourceTerm, @TargetTerm, @Category, @Notes);
+                        SELECT last_insert_rowid();";
+                    foreach (var entry in insertList)
+                    {
+                        string key = entry.SourceTerm?.Trim() ?? string.Empty;
+                        if (string.IsNullOrEmpty(key)) continue;
+
+                        if (!existingByStory.TryGetValue(entry.StoryId, out var seen))
+                        {
+                            seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            existingByStory[entry.StoryId] = seen;
+                        }
+                        if (!seen.Add(key)) continue;
+
+                        entry.SourceTerm = key;
+                        entry.TargetTerm ??= string.Empty;
+                        entry.Notes ??= string.Empty;
+                        entry.Id = await conn.ExecuteScalarAsync<long>(insertSql, entry, transaction);
+                        inserted.Add(entry);
+                    }
+                }
+
+                transaction.Commit();
+                return (updatedCount, inserted);
+            });
+        }
+        finally
+        {
+            GlossaryWriteLock.Release();
+        }
+    }
+
     public Task ReplaceTranslatedTextInChapterAndChunksAsync(
         Chapter chapter,
         string searchText,
         string replaceText,
         StringComparison comparison = StringComparison.OrdinalIgnoreCase)
+        => ReplaceTranslatedTextInChaptersBatchAsync(new[] { chapter }, searchText, replaceText, comparison);
+
+    public Task ReplaceTranslatedTextInChaptersBatchAsync(
+        IEnumerable<Chapter> chapters,
+        string searchText,
+        string replaceText,
+        StringComparison comparison = StringComparison.OrdinalIgnoreCase)
     {
-        chapter.UpdatedAt = DateTime.UtcNow;
+        var chapterList = chapters.ToList();
+        if (chapterList.Count == 0) return Task.CompletedTask;
+
+        DateTime now = DateTime.UtcNow;
+        foreach (var chapter in chapterList)
+        {
+            chapter.UpdatedAt = now;
+        }
+
         return RunDbAsync(async conn =>
         {
             using var transaction = conn.BeginTransaction(deferred: false);
@@ -490,28 +630,32 @@ public class NovelRepository
                 SET Title = @Title, Ordinal = @Ordinal, OriginalText = @OriginalText,
                     TranslatedText = @TranslatedText, Status = @Status, UpdatedAt = @UpdatedAt
                 WHERE Id = @Id";
-            await conn.ExecuteAsync(updateChapterSql, chapter, transaction);
+            const string updateChunkSql = "UPDATE ChapterChunks SET TranslatedText = @TranslatedText WHERE Id = @Id";
 
-            if (!string.IsNullOrEmpty(searchText))
+            foreach (var chapter in chapterList)
             {
-                var chunks = (await conn.QueryAsync<ChapterChunk>(
-                    "SELECT * FROM ChapterChunks WHERE ChapterId = @ChapterId ORDER BY ChunkIndex ASC",
-                    new { ChapterId = chapter.Id },
-                    transaction)).ToList();
+                await conn.ExecuteAsync(updateChapterSql, chapter, transaction);
 
-                const string updateChunkSql = "UPDATE ChapterChunks SET TranslatedText = @TranslatedText WHERE Id = @Id";
-                foreach (var chunk in chunks)
+                if (!string.IsNullOrEmpty(searchText))
                 {
-                    if (string.IsNullOrEmpty(chunk.TranslatedText) ||
-                        !chunk.TranslatedText.Contains(searchText, comparison))
-                    {
-                        continue;
-                    }
+                    var chunks = (await conn.QueryAsync<ChapterChunk>(
+                        "SELECT * FROM ChapterChunks WHERE ChapterId = @ChapterId ORDER BY ChunkIndex ASC",
+                        new { ChapterId = chapter.Id },
+                        transaction)).ToList();
 
-                    string updatedText = chunk.TranslatedText.Replace(searchText, replaceText, comparison);
-                    if (!string.Equals(updatedText, chunk.TranslatedText, StringComparison.Ordinal))
+                    foreach (var chunk in chunks)
                     {
-                        await conn.ExecuteAsync(updateChunkSql, new { chunk.Id, TranslatedText = updatedText }, transaction);
+                        if (string.IsNullOrEmpty(chunk.TranslatedText) ||
+                            !chunk.TranslatedText.Contains(searchText, comparison))
+                        {
+                            continue;
+                        }
+
+                        string updatedText = chunk.TranslatedText.Replace(searchText, replaceText, comparison);
+                        if (!string.Equals(updatedText, chunk.TranslatedText, StringComparison.Ordinal))
+                        {
+                            await conn.ExecuteAsync(updateChunkSql, new { chunk.Id, TranslatedText = updatedText }, transaction);
+                        }
                     }
                 }
             }

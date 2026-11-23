@@ -61,10 +61,10 @@
                               SelectionMode="Extended"
                               AutoGenerateColumns="False" IsReadOnly="True" GridLinesVisibility="Horizontal">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="คำต้นฉบับ" Binding="{Binding SourceTerm}" Width="180" />
-                            <DataGridTextColumn Header="คำแปล" Binding="{Binding TargetTerm}" Width="180" />
-                            <DataGridTextColumn Header="หมวดหมู่" Binding="{Binding CategoryDisplay}" Width="120" />
-                            <DataGridTextColumn Header="หมายเหตุ" Binding="{Binding Notes}" Width="*" />
+                            <DataGridTextColumn Header="คำต้นฉบับ" x:DataType="models:GlossaryEntry" Binding="{Binding SourceTerm}" Width="180" />
+                            <DataGridTextColumn Header="คำแปล" x:DataType="models:GlossaryEntry" Binding="{Binding TargetTerm}" Width="180" />
+                            <DataGridTextColumn Header="หมวดหมู่" x:DataType="models:GlossaryEntry" Binding="{Binding CategoryDisplay}" Width="120" />
+                            <DataGridTextColumn Header="หมายเหตุ" x:DataType="models:GlossaryEntry" Binding="{Binding Notes}" Width="*" />
                         </DataGrid.Columns>
                     </DataGrid>
                 </Border>

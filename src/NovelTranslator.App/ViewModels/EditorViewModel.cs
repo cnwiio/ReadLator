@@ -26,10 +26,11 @@ public partial class EditorViewModel : ObservableObject
 
     public string ParagraphModeButtonText => IsParagraphMode ? "ข้อความปกติ" : "จับคู่รายย่อหน้า";
 
-    public ObservableCollection<ParagraphPairViewModel> ParagraphPairs { get; } = new();
+    public BatchObservableCollection<ParagraphPairViewModel> ParagraphPairs { get; } = new();
     public ObservableCollection<GlossaryEntry> ActiveGlossary { get; } = new();
 
     public Action? OnParagraphContentChanged { get; set; }
+    public Action<bool>? OnParagraphFieldChanged { get; set; }
     public Func<ParagraphPairViewModel, Task>? OnRetranslateParagraphAction { get; set; }
 
     public EditorViewModel(NovelRepository repository)
@@ -48,7 +49,7 @@ public partial class EditorViewModel : ObservableObject
         _isSyncingParagraphs = true;
         try
         {
-            var sParagraphs = SplitParagraphs(sourceText);
+            var sParagraphs = SplitParagraphs(sourceText, preserveEmptySlots: true);
             var tParagraphs = SplitParagraphs(translatedText, preserveEmptySlots: true);
 
             int maxCount = Math.Max(sParagraphs.Count, tParagraphs.Count);
@@ -65,7 +66,7 @@ public partial class EditorViewModel : ObservableObject
                 }
             }
 
-            ParagraphPairs.Clear();
+            var newPairs = new List<ParagraphPairViewModel>(maxCount);
             for (int i = 0; i < maxCount; i++)
             {
                 string sText = i < sParagraphs.Count ? sParagraphs[i] : string.Empty;
@@ -83,13 +84,14 @@ public partial class EditorViewModel : ObservableObject
                             await OnRetranslateParagraphAction(p);
                         }
                     },
-                    OnContentChanged = (_) =>
+                    OnContentFieldChanged = (_, isSource) =>
                     {
                         if (!_isSyncingParagraphs)
                         {
                             IsUpdatingFromParagraph = true;
                             try
                             {
+                                OnParagraphFieldChanged?.Invoke(isSource);
                                 OnParagraphContentChanged?.Invoke();
                             }
                             finally
@@ -110,8 +112,9 @@ public partial class EditorViewModel : ObservableObject
                     }
                 }
 
-                ParagraphPairs.Add(pair);
+                newPairs.Add(pair);
             }
+            ParagraphPairs.ReplaceAll(newPairs);
         }
         finally
         {
@@ -129,7 +132,20 @@ public partial class EditorViewModel : ObservableObject
 
     public string CombineSourceParagraphs()
     {
-        return string.Join("\n\n", ParagraphPairs.Select(p => p.SourceText?.Trim()).Where(s => !string.IsNullOrEmpty(s)));
+        var list = ParagraphPairs.Select(p => p.SourceText?.Trim() ?? string.Empty).ToList();
+        int lastNonEmpty = list.FindLastIndex(s => !string.IsNullOrEmpty(s));
+        if (lastNonEmpty < 0) return string.Empty;
+        return string.Join("\n\n", list.Take(lastNonEmpty + 1));
+    }
+
+    public void ClearChapterState()
+    {
+        Interlocked.Increment(ref _glossaryRefreshVersion);
+        if (ParagraphPairs.Count > 0) ParagraphPairs.Clear();
+        lock (_activeGlossaryLock)
+        {
+            if (ActiveGlossary.Count > 0) ActiveGlossary.Clear();
+        }
     }
 
     public static List<string> SplitParagraphs(string text, bool preserveEmptySlots = false)

@@ -16,6 +16,8 @@ public partial class BrowserImportWindow : Window
     private readonly string? _initialUrl;
     private readonly Func<WebChapterResult, Task> _onImported;
     private bool _isBusy;
+    private bool _isClosing;
+    private CoreWebView2? _boundCore;
     private CancellationTokenSource? _importCts;
     private TaskCompletionSource<bool>? _pendingNavTcs;
 
@@ -67,26 +69,64 @@ public partial class BrowserImportWindow : Window
 
     protected override void OnClosing(WindowClosingEventArgs e)
     {
+        _isClosing = true;
+        Loaded -= OnLoaded;
+        WebView.CoreWebView2Ready -= OnCoreWebView2Ready;
+        WebView.ProcessFailedNotice -= OnWebViewProcessFailedNotice;
+        DetachCoreEvents();
         _importCts?.Cancel();
         var pending = Interlocked.Exchange(ref _pendingNavTcs, null);
         pending?.TrySetCanceled();
         base.OnClosing(e);
     }
 
+    private void DetachCoreEvents()
+    {
+        if (_boundCore == null) return;
+        try
+        {
+            _boundCore.SourceChanged -= OnCoreSourceChanged;
+            _boundCore.NavigationStarting -= OnCoreNavigationStarting;
+            _boundCore.FrameNavigationStarting -= OnCoreFrameNavigationStarting;
+            _boundCore.NewWindowRequested -= OnCoreNewWindowRequested;
+            _boundCore.DownloadStarting -= OnCoreDownloadStarting;
+            _boundCore.PermissionRequested -= OnCorePermissionRequested;
+            _boundCore.NavigationCompleted -= OnCoreNavigationCompleted;
+        }
+        catch
+        {
+            // Ignore if CoreWebView2 was already disposed by controller close
+        }
+        _boundCore = null;
+    }
+
     private async void OnLoaded(object? sender, RoutedEventArgs e)
     {
+        if (_isClosing) return;
         WebView.CoreWebView2Ready += OnCoreWebView2Ready;
+        WebView.ProcessFailedNotice += OnWebViewProcessFailedNotice;
         try
         {
             await WebView.InitializeAsync(_initialUrl);
-            if (string.IsNullOrWhiteSpace(_initialUrl))
+            if (!_isClosing && string.IsNullOrWhiteSpace(_initialUrl))
             {
                 StatusText.Text = "พร้อมใช้งาน — วาง URL ด้านบนแล้วกด Enter เพื่อเปิดหน้าเว็บ";
             }
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"ไม่สามารถเปิด WebView2 ได้ (กรุณาตรวจสอบ Microsoft Edge WebView2 Runtime): {ex.Message}";
+            if (!_isClosing)
+            {
+                StatusText.Text = $"ไม่สามารถเปิด WebView2 ได้ (กรุณาตรวจสอบ Microsoft Edge WebView2 Runtime): {ex.Message}";
+            }
+        }
+    }
+
+    private void OnWebViewProcessFailedNotice(string message)
+    {
+        if (!_isClosing)
+        {
+            StatusText.Text = message;
         }
     }
 
@@ -102,97 +142,121 @@ public partial class BrowserImportWindow : Window
     private void OnCoreWebView2Ready()
     {
         var core = WebView.CoreWebView2;
-        if (core == null) return;
+        if (core == null || _isClosing) return;
 
-        core.SourceChanged += (_, _) => Dispatcher.UIThread.Post(() =>
+        DetachCoreEvents();
+        _boundCore = core;
+
+        core.SourceChanged += OnCoreSourceChanged;
+        core.NavigationStarting += OnCoreNavigationStarting;
+        core.FrameNavigationStarting += OnCoreFrameNavigationStarting;
+        core.NewWindowRequested += OnCoreNewWindowRequested;
+        core.DownloadStarting += OnCoreDownloadStarting;
+        core.PermissionRequested += OnCorePermissionRequested;
+        core.NavigationCompleted += OnCoreNavigationCompleted;
+    }
+
+    private void OnCoreSourceChanged(object? sender, CoreWebView2SourceChangedEventArgs args)
+    {
+        string source = (sender as CoreWebView2)?.Source ?? string.Empty;
+        Dispatcher.UIThread.Post(() =>
         {
-            UrlTextBox.Text = core.Source;
+            if (_isClosing) return;
+            UrlTextBox.Text = source;
             UpdateNavButtons();
         });
+    }
 
-        core.NavigationStarting += (_, args) =>
-        {
-            if (!IsAllowedNavigationUri(args.Uri))
-            {
-                args.Cancel = true;
-                Dispatcher.UIThread.Post(() =>
-                {
-                    StatusText.Text = "บล็อกการนำทางไปยังที่อยู่ภายในหรือโปรโตคอลที่ไม่ปลอดภัย";
-                    UpdateNavButtons();
-                });
-                return;
-            }
-
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (!_isBusy)
-                {
-                    StatusText.Text = "กำลังโหลดหน้าเว็บ...";
-                }
-                UpdateNavButtons();
-            });
-        };
-
-        core.FrameNavigationStarting += (_, args) =>
-        {
-            if (!IsAllowedNavigationUri(args.Uri))
-            {
-                args.Cancel = true;
-            }
-        };
-
-        core.NewWindowRequested += (_, args) =>
-        {
-            args.Handled = true;
-            string targetUri = args.Uri;
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (IsAllowedNavigationUri(targetUri))
-                {
-                    WebView.Navigate(targetUri);
-                }
-                else
-                {
-                    StatusText.Text = "บล็อกหน้าต่างป๊อปอัปหรือลิงก์ที่อาจไม่ปลอดภัย";
-                }
-            });
-        };
-
-        core.DownloadStarting += (_, args) =>
+    private void OnCoreNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs args)
+    {
+        if (!IsAllowedNavigationUri(args.Uri))
         {
             args.Cancel = true;
             Dispatcher.UIThread.Post(() =>
             {
-                StatusText.Text = "บล็อกการดาวน์โหลดไฟล์อัตโนมัติเพื่อความปลอดภัย";
-            });
-        };
-
-        core.PermissionRequested += (_, args) =>
-        {
-            args.State = CoreWebView2PermissionState.Deny;
-        };
-
-        core.NavigationCompleted += (_, args) =>
-        {
-            if (args.IsSuccess)
-            {
-                _ = WebView.UnlockCopyProtectionAsync();
-            }
-
-            var tcs = Interlocked.Exchange(ref _pendingNavTcs, null);
-            tcs?.TrySetResult(args.IsSuccess);
-
-            Dispatcher.UIThread.Post(() =>
-            {
+                if (_isClosing) return;
+                StatusText.Text = "บล็อกการนำทางไปยังที่อยู่ภายในหรือโปรโตคอลที่ไม่ปลอดภัย";
                 UpdateNavButtons();
-                if (!_isBusy)
-                {
-                    StatusText.Text = args.IsSuccess
-                        ? $"โหลดเสร็จแล้ว: {core.DocumentTitle}"
-                        : $"โหลดหน้าเว็บมีปัญหา (รหัส {args.WebErrorStatus})";
-                }
             });
-        };
+            return;
+        }
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_isClosing) return;
+            if (!_isBusy)
+            {
+                StatusText.Text = "กำลังโหลดหน้าเว็บ...";
+            }
+            UpdateNavButtons();
+        });
+    }
+
+    private static void OnCoreFrameNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs args)
+    {
+        if (!IsAllowedNavigationUri(args.Uri))
+        {
+            args.Cancel = true;
+        }
+    }
+
+    private void OnCoreNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs args)
+    {
+        args.Handled = true;
+        string targetUri = args.Uri;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_isClosing) return;
+            if (IsAllowedNavigationUri(targetUri))
+            {
+                WebView.Navigate(targetUri);
+            }
+            else
+            {
+                StatusText.Text = "บล็อกหน้าต่างป๊อปอัปหรือลิงก์ที่อาจไม่ปลอดภัย";
+            }
+        });
+    }
+
+    private void OnCoreDownloadStarting(object? sender, CoreWebView2DownloadStartingEventArgs args)
+    {
+        args.Cancel = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_isClosing) return;
+            StatusText.Text = "บล็อกการดาวน์โหลดไฟล์อัตโนมัติเพื่อความปลอดภัย";
+        });
+    }
+
+    private static void OnCorePermissionRequested(object? sender, CoreWebView2PermissionRequestedEventArgs args)
+    {
+        args.State = CoreWebView2PermissionState.Deny;
+    }
+
+    private void OnCoreNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs args)
+    {
+        bool isSuccess = args.IsSuccess;
+        string docTitle = string.Empty;
+        string errStatus = args.WebErrorStatus.ToString();
+        if (isSuccess && sender is CoreWebView2 core)
+        {
+            try { docTitle = core.DocumentTitle ?? string.Empty; } catch { }
+        }
+
+        var tcs = Interlocked.Exchange(ref _pendingNavTcs, null);
+        tcs?.TrySetResult(isSuccess);
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_isClosing) return;
+            UpdateNavButtons();
+            if (!_isBusy)
+            {
+                StatusText.Text = isSuccess
+                    ? $"โหลดเสร็จแล้ว: {docTitle}"
+                    : $"โหลดหน้าเว็บมีปัญหา (รหัส {errStatus})";
+            }
+        });
     }
 
     private void UpdateNavButtons()
@@ -345,8 +409,12 @@ public partial class BrowserImportWindow : Window
         {
             try
             {
-                var fastResult = WebChapterImportService.ExtractFromHtml(targetUrl, fastHtml);
+                var fastResult = await Task.Run(() => WebChapterImportService.ExtractFromHtml(targetUrl, fastHtml), ct);
                 return (fastResult, targetUrl);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
             }
             catch (NotSupportedException)
             {
@@ -363,7 +431,11 @@ public partial class BrowserImportWindow : Window
         string actualUrl = WebView.CoreWebView2?.Source ?? targetUrl;
         try
         {
-            return (WebChapterImportService.ExtractFromHtml(actualUrl, pageHtml), actualUrl);
+            return (await Task.Run(() => WebChapterImportService.ExtractFromHtml(actualUrl, pageHtml), ct), actualUrl);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (NotSupportedException)
         {
@@ -375,7 +447,7 @@ public partial class BrowserImportWindow : Window
             await Task.Delay(250, ct);
             pageHtml = await WebView.GetPageHtmlAsync();
             actualUrl = WebView.CoreWebView2?.Source ?? targetUrl;
-            return (WebChapterImportService.ExtractFromHtml(actualUrl, pageHtml), actualUrl);
+            return (await Task.Run(() => WebChapterImportService.ExtractFromHtml(actualUrl, pageHtml), ct), actualUrl);
         }
     }
 
@@ -448,7 +520,7 @@ public partial class BrowserImportWindow : Window
             if (options.EffectiveCount == 1 &&
                 (options.Mode == WebImportRangeMode.ByCount || currentUrlChapterNum == options.StartChapter))
             {
-                var result = WebChapterImportService.ExtractFromHtml(currentUrl, initialHtml);
+                var result = await Task.Run(() => WebChapterImportService.ExtractFromHtml(currentUrl, initialHtml), ct);
                 await _onImported(result);
                 importedCount = 1;
 
@@ -462,8 +534,10 @@ public partial class BrowserImportWindow : Window
                 return;
             }
 
-            bool isTocPage = WebChapterImportService.TryAnalyzePageForBatchImport(
-                currentUrl, initialHtml, options.Mode, out var tocLinks, out var firstArticle);
+            var (isTocPage, tocLinks, firstArticle) = await Task.Run(() => WebChapterImportService.TryAnalyzePageForBatchImport(
+                currentUrl, initialHtml, options.Mode, out var links, out var first)
+                ? (true, links, first)
+                : (false, links, first), ct);
             bool stoppedDueToMissingNext = false;
 
             if (isTocPage)
