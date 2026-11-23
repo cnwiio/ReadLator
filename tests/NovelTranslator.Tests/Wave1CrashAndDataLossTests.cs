@@ -451,25 +451,31 @@ public class Wave1CrashAndDataLossTests : IDisposable
         ch1.Id = await _repository.InsertChapterAsync(ch1);
         ch2.Id = await _repository.InsertChapterAsync(ch2);
 
-        var vm = new MainViewModel(new AppSettings(), _database, deferInitialLoad: true);
-        vm.Stories.Add(story);
-        vm.SelectedStory = story;
-        for (int i = 0; i < 60 && vm.Chapters.Count < 2; i++) await Task.Delay(15);
+        using var syncCtx = new DedicatedSingleThreadSyncContext();
+        await syncCtx.RunAsync(async () =>
+        {
+            var vm = new MainViewModel(new AppSettings(), _database, deferInitialLoad: true);
+            vm.Stories.Add(story);
+            vm.SelectedStory = story;
+            for (int i = 0; i < 60 && (vm.Chapters.Count < 2 || vm.SelectedChapter == null || string.IsNullOrEmpty(vm.OriginalText)); i++) await Task.Delay(15);
 
-        vm.SelectedChapter = vm.Chapters[0];
-        vm.SetParagraphMode(true);
-        await vm.Editor.RefreshActiveGlossaryAsync(story.Id, vm.OriginalText);
-        Assert.Contains(vm.Editor.ActiveGlossary, g => g.SourceTerm == "Dragon");
+            vm.SelectedChapter = vm.Chapters[0];
+            vm.SetParagraphMode(true);
+            await vm.Editor.RefreshActiveGlossaryAsync(story.Id, vm.OriginalText);
+            Assert.Contains(vm.Editor.ActiveGlossary, g => g.SourceTerm == "Dragon");
 
-        // Switch to Chapter 2 and wait for glossary refresh
-        vm.SelectedChapter = vm.Chapters[1];
-        await vm.Editor.RefreshActiveGlossaryAsync(story.Id, vm.OriginalText);
+            // Switch to Chapter 2 and wait for lazy chapter load + glossary refresh
+            vm.SelectedChapter = vm.Chapters[1];
+            for (int i = 0; i < 120 && (!vm.Chapters[1].IsContentLoaded || string.IsNullOrEmpty(vm.OriginalText)); i++) await Task.Delay(15);
+            await vm.Editor.RefreshActiveGlossaryAsync(story.Id, vm.OriginalText);
 
-        Assert.Single(vm.Editor.ActiveGlossary);
-        Assert.Equal("Phoenix", vm.Editor.ActiveGlossary[0].SourceTerm);
-        Assert.Single(vm.Editor.ParagraphPairs);
-        Assert.Contains(vm.Editor.ParagraphPairs[0].MatchedGlossary, g => g.SourceTerm == "Phoenix");
-        Assert.DoesNotContain(vm.Editor.ParagraphPairs[0].MatchedGlossary, g => g.SourceTerm == "Dragon");
+            Assert.Single(vm.Editor.ActiveGlossary);
+            Assert.Equal("Phoenix", vm.Editor.ActiveGlossary[0].SourceTerm);
+            Assert.Single(vm.Editor.ParagraphPairs);
+            Assert.Contains(vm.Editor.ParagraphPairs[0].MatchedGlossary, g => g.SourceTerm == "Phoenix");
+            Assert.DoesNotContain(vm.Editor.ParagraphPairs[0].MatchedGlossary, g => g.SourceTerm == "Dragon");
+        });
+        Assert.Null(syncCtx.CapturedUnhandledException);
     }
 
     [Fact]
@@ -849,6 +855,7 @@ public class Wave1CrashAndDataLossTests : IDisposable
     {
         private readonly BlockingCollection<(SendOrPostCallback Callback, object? State)> _queue = new();
         private readonly Thread _thread;
+        private volatile bool _disposed;
         public int ThreadId { get; private set; }
         public Exception? CapturedUnhandledException { get; private set; }
 
@@ -879,10 +886,20 @@ public class Wave1CrashAndDataLossTests : IDisposable
 
         public override void Post(SendOrPostCallback d, object? state)
         {
-            if (!_queue.IsAddingCompleted)
+            if (!_disposed)
             {
-                _queue.Add((d, state));
+                try
+                {
+                    if (!_queue.IsAddingCompleted)
+                    {
+                        _queue.Add((d, state));
+                        return;
+                    }
+                }
+                catch (ObjectDisposedException) { }
+                catch (InvalidOperationException) { }
             }
+            ThreadPool.QueueUserWorkItem(_ => d(state));
         }
 
         public Task RunAsync(Func<Task> body)
@@ -905,6 +922,7 @@ public class Wave1CrashAndDataLossTests : IDisposable
 
         public void Dispose()
         {
+            _disposed = true;
             _queue.CompleteAdding();
             _thread.Join(TimeSpan.FromSeconds(2));
             _queue.Dispose();

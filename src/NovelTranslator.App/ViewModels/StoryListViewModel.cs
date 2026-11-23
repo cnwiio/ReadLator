@@ -1,17 +1,35 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using NovelTranslator.Core.Models;
 
 namespace NovelTranslator.App.ViewModels;
 
+public class BatchObservableCollection<T> : ObservableCollection<T>
+{
+    public void ReplaceAll(IEnumerable<T> items)
+    {
+        CheckReentrancy();
+        Items.Clear();
+        foreach (var item in items)
+        {
+            Items.Add(item);
+        }
+        OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+        OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+        OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+    }
+}
+
 public partial class StoryListViewModel : ObservableObject
 {
-    public ObservableCollection<Story> Stories { get; } = new();
-    public ObservableCollection<Chapter> Chapters { get; } = new();
-    public ObservableCollection<Chapter> FilteredChapters { get; } = new();
+    public BatchObservableCollection<Story> Stories { get; } = new();
+    public BatchObservableCollection<Chapter> Chapters { get; } = new();
+    public BatchObservableCollection<Chapter> FilteredChapters { get; } = new();
 
     [ObservableProperty]
     private string _chapterSearchFilter = string.Empty;
@@ -25,6 +43,25 @@ public partial class StoryListViewModel : ObservableObject
     [ObservableProperty]
     private double _storyProgressPercentage;
 
+    public bool MatchesCurrentFilter(Chapter c)
+    {
+        if (c == null) return false;
+        string q = ChapterSearchFilter?.Trim() ?? string.Empty;
+        if (!string.IsNullOrEmpty(q) &&
+            !(c.Title ?? string.Empty).Contains(q, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return ChapterStatusFilterIndex switch
+        {
+            1 => c.Status == ChapterStatus.NotTranslated,
+            2 => c.Status == ChapterStatus.Translated,
+            3 => c.Status == ChapterStatus.Edited,
+            _ => true
+        };
+    }
+
     public void RefreshFiltered(Chapter? selectedChapter)
     {
         string q = ChapterSearchFilter?.Trim() ?? string.Empty;
@@ -32,7 +69,7 @@ public partial class StoryListViewModel : ObservableObject
 
         if (!string.IsNullOrEmpty(q))
         {
-            matches = matches.Where(c => c.Title.Contains(q, StringComparison.OrdinalIgnoreCase));
+            matches = matches.Where(c => (c.Title ?? string.Empty).Contains(q, StringComparison.OrdinalIgnoreCase));
         }
 
         matches = ChapterStatusFilterIndex switch
@@ -43,12 +80,7 @@ public partial class StoryListViewModel : ObservableObject
             _ => matches
         };
 
-        FilteredChapters.Clear();
-        foreach (var c in matches)
-        {
-            FilteredChapters.Add(c);
-        }
-
+        FilteredChapters.ReplaceAll(matches.ToList());
         UpdateStoryProgress();
     }
 

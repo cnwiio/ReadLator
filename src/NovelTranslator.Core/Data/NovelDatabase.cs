@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 
 namespace NovelTranslator.Core.Data;
@@ -34,7 +35,7 @@ public class NovelDatabase
         var conn = new SqliteConnection(_connectionString);
         conn.Open();
         using var pragmaCmd = conn.CreateCommand();
-        pragmaCmd.CommandText = "PRAGMA busy_timeout = 5000;";
+        pragmaCmd.CommandText = "PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;";
         pragmaCmd.ExecuteNonQuery();
         return conn;
     }
@@ -42,101 +43,155 @@ public class NovelDatabase
     public void Initialize()
     {
         using var conn = CreateConnection();
-        using var cmd = conn.CreateCommand();
 
-        // เปิดโหมด WAL เพื่อความปลอดภัยต่อข้อมูลเมื่อปิดโปรแกรมฉับพลัน
-        cmd.CommandText = @"
-            PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = NORMAL;
+        // เปิดโหมด WAL นอก Transaction (SQLite ไม่อนุญาตเปลี่ยน journal_mode ใน Transaction)
+        using (var walCmd = conn.CreateCommand())
+        {
+            walCmd.CommandText = "PRAGMA journal_mode = WAL;";
+            walCmd.ExecuteNonQuery();
+        }
 
-            CREATE TABLE IF NOT EXISTS Stories (
-                Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                Title TEXT NOT NULL,
-                SourceLang TEXT NOT NULL DEFAULT 'English',
-                TargetLang TEXT NOT NULL DEFAULT 'Thai',
-                StyleNotes TEXT NOT NULL DEFAULT '',
-                CreatedAt TEXT NOT NULL
-            );
+        using var tx = conn.BeginTransaction(deferred: false);
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = @"
+                CREATE TABLE IF NOT EXISTS Stories (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    Title TEXT NOT NULL,
+                    SourceLang TEXT NOT NULL DEFAULT 'English',
+                    TargetLang TEXT NOT NULL DEFAULT 'Thai',
+                    StyleNotes TEXT NOT NULL DEFAULT '',
+                    CreatedAt TEXT NOT NULL
+                );
 
-            CREATE TABLE IF NOT EXISTS Chapters (
-                Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                StoryId INTEGER NOT NULL,
-                Ordinal INTEGER NOT NULL,
-                Title TEXT NOT NULL,
-                OriginalText TEXT NOT NULL DEFAULT '',
-                TranslatedText TEXT NOT NULL DEFAULT '',
-                Status INTEGER NOT NULL DEFAULT 0,
-                UpdatedAt TEXT NOT NULL,
-                FOREIGN KEY (StoryId) REFERENCES Stories(Id) ON DELETE CASCADE
-            );
+                CREATE TABLE IF NOT EXISTS Chapters (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    StoryId INTEGER NOT NULL,
+                    Ordinal INTEGER NOT NULL,
+                    Title TEXT NOT NULL,
+                    OriginalText TEXT NOT NULL DEFAULT '',
+                    TranslatedText TEXT NOT NULL DEFAULT '',
+                    Status INTEGER NOT NULL DEFAULT 0,
+                    UpdatedAt TEXT NOT NULL,
+                    FOREIGN KEY (StoryId) REFERENCES Stories(Id) ON DELETE CASCADE
+                );
 
-            CREATE TABLE IF NOT EXISTS ChapterChunks (
-                Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ChapterId INTEGER NOT NULL,
-                ChunkIndex INTEGER NOT NULL,
-                SourceText TEXT NOT NULL,
-                TranslatedText TEXT NOT NULL DEFAULT '',
-                IsCompleted INTEGER NOT NULL DEFAULT 0,
-                HasWarning INTEGER NOT NULL DEFAULT 0,
-                WarningMessage TEXT NOT NULL DEFAULT '',
-                FOREIGN KEY (ChapterId) REFERENCES Chapters(Id) ON DELETE CASCADE
-            );
+                CREATE TABLE IF NOT EXISTS ChapterChunks (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ChapterId INTEGER NOT NULL,
+                    ChunkIndex INTEGER NOT NULL,
+                    SourceText TEXT NOT NULL,
+                    TranslatedText TEXT NOT NULL DEFAULT '',
+                    IsCompleted INTEGER NOT NULL DEFAULT 0,
+                    HasWarning INTEGER NOT NULL DEFAULT 0,
+                    WarningMessage TEXT NOT NULL DEFAULT '',
+                    FOREIGN KEY (ChapterId) REFERENCES Chapters(Id) ON DELETE CASCADE
+                );
 
-            CREATE TABLE IF NOT EXISTS GlossaryEntries (
-                Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                StoryId INTEGER NOT NULL,
-                SourceTerm TEXT NOT NULL,
-                TargetTerm TEXT NOT NULL,
-                Category INTEGER NOT NULL DEFAULT 2,
-                Notes TEXT NOT NULL DEFAULT '',
-                FOREIGN KEY (StoryId) REFERENCES Stories(Id) ON DELETE CASCADE
-            );
+                CREATE TABLE IF NOT EXISTS GlossaryEntries (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    StoryId INTEGER NOT NULL,
+                    SourceTerm TEXT NOT NULL,
+                    TargetTerm TEXT NOT NULL,
+                    Category INTEGER NOT NULL DEFAULT 2,
+                    Notes TEXT NOT NULL DEFAULT '',
+                    FOREIGN KEY (StoryId) REFERENCES Stories(Id) ON DELETE CASCADE
+                );
 
-            CREATE INDEX IF NOT EXISTS idx_chapters_story ON Chapters(StoryId, Ordinal);
-            CREATE INDEX IF NOT EXISTS idx_chunks_chapter ON ChapterChunks(ChapterId, ChunkIndex);
-            CREATE INDEX IF NOT EXISTS idx_glossary_story ON GlossaryEntries(StoryId);
+                CREATE INDEX IF NOT EXISTS idx_chapters_story ON Chapters(StoryId, Ordinal);
+                CREATE INDEX IF NOT EXISTS idx_chunks_chapter ON ChapterChunks(ChapterId, ChunkIndex);
+                CREATE INDEX IF NOT EXISTS idx_glossary_story ON GlossaryEntries(StoryId);";
+            cmd.ExecuteNonQuery();
+        }
 
-            -- ================= SQLite FTS5 Full-Text Search =================
-            CREATE VIRTUAL TABLE IF NOT EXISTS Chapters_Fts USING fts5(
-                ChapterId UNINDEXED,
-                StoryId UNINDEXED,
-                Title,
-                OriginalText,
-                TranslatedText,
-                tokenize = 'unicode61'
-            );
+        // ตรวจสอบว่าตาราง Chapters_Fts ใช้ External Content (content='Chapters', content_rowid='Id') แล้วหรือยัง
+        bool needsRecreateFts;
+        using (var checkFtsCmd = conn.CreateCommand())
+        {
+            checkFtsCmd.Transaction = tx;
+            checkFtsCmd.CommandText = "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'Chapters_Fts';";
+            string ftsSql = checkFtsCmd.ExecuteScalar()?.ToString() ?? string.Empty;
+            needsRecreateFts = string.IsNullOrEmpty(ftsSql)
+                || !ftsSql.Contains("content='Chapters'", StringComparison.OrdinalIgnoreCase);
+        }
 
-            CREATE TRIGGER IF NOT EXISTS trg_chapters_ai AFTER INSERT ON Chapters BEGIN
-                INSERT INTO Chapters_Fts(ChapterId, StoryId, Title, OriginalText, TranslatedText)
-                VALUES (new.Id, new.StoryId, new.Title, new.OriginalText, new.TranslatedText);
-            END;
+        if (needsRecreateFts)
+        {
+            using var migrateFtsCmd = conn.CreateCommand();
+            migrateFtsCmd.Transaction = tx;
+            migrateFtsCmd.CommandText = @"
+                DROP TRIGGER IF EXISTS trg_chapters_ai;
+                DROP TRIGGER IF EXISTS trg_chapters_au;
+                DROP TRIGGER IF EXISTS trg_chapters_ad;
+                DROP TABLE IF EXISTS Chapters_Fts;
 
-            DROP TRIGGER IF EXISTS trg_chapters_au;
-            CREATE TRIGGER trg_chapters_au AFTER UPDATE OF Title, OriginalText, TranslatedText ON Chapters
-            WHEN old.Title IS NOT new.Title
-              OR old.OriginalText IS NOT new.OriginalText
-              OR old.TranslatedText IS NOT new.TranslatedText
-            BEGIN
-                DELETE FROM Chapters_Fts WHERE ChapterId = old.Id;
-                INSERT INTO Chapters_Fts(ChapterId, StoryId, Title, OriginalText, TranslatedText)
-                VALUES (new.Id, new.StoryId, new.Title, new.OriginalText, new.TranslatedText);
-            END;
+                CREATE VIRTUAL TABLE Chapters_Fts USING fts5(
+                    Title,
+                    OriginalText,
+                    TranslatedText,
+                    content='Chapters',
+                    content_rowid='Id',
+                    tokenize = 'unicode61'
+                );";
+            migrateFtsCmd.ExecuteNonQuery();
+        }
 
-            CREATE TRIGGER IF NOT EXISTS trg_chapters_ad AFTER DELETE ON Chapters BEGIN
-                DELETE FROM Chapters_Fts WHERE ChapterId = old.Id;
-            END;
-        ";
-        cmd.ExecuteNonQuery();
+        // สร้าง Triggers แบบ External-Content ภายใน Transaction เดียวกัน
+        using (var trigCmd = conn.CreateCommand())
+        {
+            trigCmd.Transaction = tx;
+            trigCmd.CommandText = @"
+                DROP TRIGGER IF EXISTS trg_chapters_ai;
+                CREATE TRIGGER trg_chapters_ai AFTER INSERT ON Chapters BEGIN
+                    INSERT INTO Chapters_Fts(rowid, Title, OriginalText, TranslatedText)
+                    VALUES (new.Id, new.Title, new.OriginalText, new.TranslatedText);
+                END;
 
-        // ตรวจสอบและ Backfill ข้อมูลลง Chapters_Fts หากตาราง FTS ยังว่างเปล่าแต่มี Chapters อยู่
-        using var backfillCmd = conn.CreateCommand();
-        backfillCmd.CommandText = @"
-            INSERT INTO Chapters_Fts(ChapterId, StoryId, Title, OriginalText, TranslatedText)
-            SELECT Id, StoryId, Title, OriginalText, TranslatedText
-            FROM Chapters
-            WHERE (SELECT count(*) FROM Chapters_Fts) = 0;
-        ";
-        backfillCmd.ExecuteNonQuery();
+                DROP TRIGGER IF EXISTS trg_chapters_au;
+                CREATE TRIGGER trg_chapters_au AFTER UPDATE OF Title, OriginalText, TranslatedText ON Chapters
+                WHEN old.Title IS NOT new.Title
+                  OR old.OriginalText IS NOT new.OriginalText
+                  OR old.TranslatedText IS NOT new.TranslatedText
+                BEGIN
+                    INSERT INTO Chapters_Fts(Chapters_Fts, rowid, Title, OriginalText, TranslatedText)
+                    VALUES ('delete', old.Id, old.Title, old.OriginalText, old.TranslatedText);
+                    INSERT INTO Chapters_Fts(rowid, Title, OriginalText, TranslatedText)
+                    VALUES (new.Id, new.Title, new.OriginalText, new.TranslatedText);
+                END;
+
+                DROP TRIGGER IF EXISTS trg_chapters_ad;
+                CREATE TRIGGER trg_chapters_ad AFTER DELETE ON Chapters BEGIN
+                    INSERT INTO Chapters_Fts(Chapters_Fts, rowid, Title, OriginalText, TranslatedText)
+                    VALUES ('delete', old.Id, old.Title, old.OriginalText, old.TranslatedText);
+                END;";
+            trigCmd.ExecuteNonQuery();
+        }
+
+        // ซ่อม Drift หรือสร้าง Index ใหม่เมื่อย้ายจากตาราง FTS แบบเก่า
+        bool hasDrift = needsRecreateFts;
+        if (!hasDrift)
+        {
+            using var driftCmd = conn.CreateCommand();
+            driftCmd.Transaction = tx;
+            driftCmd.CommandText = @"
+                SELECT EXISTS (
+                    SELECT 1 FROM Chapters c LEFT JOIN Chapters_Fts_docsize d ON d.id = c.Id WHERE d.id IS NULL
+                ) OR EXISTS (
+                    SELECT 1 FROM Chapters_Fts_docsize d LEFT JOIN Chapters c ON c.Id = d.id WHERE c.Id IS NULL
+                );";
+            hasDrift = Convert.ToInt64(driftCmd.ExecuteScalar() ?? 0L) != 0L;
+        }
+
+        if (hasDrift)
+        {
+            using var rebuildCmd = conn.CreateCommand();
+            rebuildCmd.Transaction = tx;
+            rebuildCmd.CommandText = "INSERT INTO Chapters_Fts(Chapters_Fts) VALUES ('rebuild');";
+            rebuildCmd.ExecuteNonQuery();
+        }
+
+        tx.Commit();
     }
 
     public bool CheckIntegrity()
@@ -229,4 +284,8 @@ public class NovelDatabase
         SqliteConnection.ClearAllPools();
         Initialize();
     }
+
+    public Task BackupToAsync(string destinationPath) => Task.Run(() => BackupTo(destinationPath));
+
+    public Task RestoreFromAsync(string sourceBackupPath) => Task.Run(() => RestoreFrom(sourceBackupPath));
 }

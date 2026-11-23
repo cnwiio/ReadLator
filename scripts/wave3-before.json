@@ -1,0 +1,18 @@
+﻿{
+    "Version":  "v7.20",
+    "TotalTests":  10,
+    "PassedTests":  0,
+    "FailedTests":  10,
+    "Outcomes":  {
+                     "NovelTranslator.Tests.Wave3ScalabilityTests.Wave3_10_SyncParagraphTargetsExactChunkAndSaveChunksReplaceAreLinear":  "Failed",
+                     "NovelTranslator.Tests.Wave3ScalabilityTests.Wave3_09_BackupReleasesFileLockAndRepositoryRunsOffCallingThread":  "Failed",
+                     "NovelTranslator.Tests.Wave3ScalabilityTests.Wave3_05_LazyChapterLoading_LoadsMetadataOnlyAndHydratesOnDemandWithoutDataLoss":  "Failed",
+                     "NovelTranslator.Tests.Wave3ScalabilityTests.Wave3_01_Fts5ExternalContent_EliminatesDuplicateStorageAndFullTableScanOnDelete":  "Failed",
+                     "NovelTranslator.Tests.Wave3ScalabilityTests.Wave3_04_SearchFtsAsync_FixesEmptyQuotesWildcardsCaseSnippetAndSkipsLikeForLatin":  "Failed",
+                     "NovelTranslator.Tests.Wave3ScalabilityTests.Wave3_08_ImportWebChapter_UsesMaxOrdinalQuerySingleSyncAndIncrementalFilter":  "Failed",
+                     "NovelTranslator.Tests.Wave3ScalabilityTests.Wave3_07_LoadInitialDataAsync_CatchesDbErrorsAndBatchesCollectionNotifications":  "Failed",
+                     "NovelTranslator.Tests.Wave3ScalabilityTests.Wave3_02_Initialize_WrapsDdlInTransactionAndRepairsFtsDrift":  "Failed",
+                     "NovelTranslator.Tests.Wave3ScalabilityTests.Wave3_03_CreateConnection_EnforcesSynchronousNormalPerConnection":  "Failed",
+                     "NovelTranslator.Tests.Wave3ScalabilityTests.Wave3_06_RefreshFilteredChapters_BatchesEventsDebouncesSearchAndPreservesSelection":  "Failed"
+                 }
+}

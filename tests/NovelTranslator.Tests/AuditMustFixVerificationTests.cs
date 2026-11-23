@@ -183,11 +183,16 @@ public class AuditMustFixVerificationTests : IDisposable
         };
         vm.Stories.Add(story);
         vm.SelectedStory = story;
-        for (int i = 0; i < 120 && vm.SelectedChapter == null; i++) await Task.Delay(25);
+        for (int i = 0; i < 120 && (vm.SelectedChapter == null || string.IsNullOrEmpty(vm.OriginalText)); i++) await Task.Delay(25);
 
         var translateTask = vm.StartTranslationAsync();
         await chunk2Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await Task.Delay(50);
+        for (int i = 0; i < 80; i++)
+        {
+            var checkChunk1 = await _repository.GetChapterByIdAsync(ch1.Id);
+            if (checkChunk1?.TranslatedText == "ชิ้นหนึ่งสำเร็จ") break;
+            await Task.Delay(25);
+        }
 
         // Simulate stale UI editor content followed by Ctrl+S while chapter is actively translating
         vm.TranslatedText = "ข้อความค้างเก่าในหน้าจอ";

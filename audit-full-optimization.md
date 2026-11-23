@@ -1,7 +1,7 @@
 # ReadLator Full-Codebase Audit & Optimization Masterplan (v7.18)
 
 > **ขอบเขตการตรวจสอบ:** วิเคราะห์เชิงลึกแบบอ่านโค้ดจริงทุกไฟล์ (43 ไฟล์หลักใน `NovelTranslator.Core` และ `NovelTranslator.App`) ณ เวอร์ชัน **v7.18** (`a184586`) หลังแก้ชุด AI/Translation audit (v7.14–v7.17) และ TTFT + Reasoning Split (v7.18) ครบแล้ว
-> **ความคืบหน้าล่าสุด:** **Wave 1 (v7.19)** แก้ไขครบ **15 / 15 รายการ** (`0/15` → `15/15`, [wave1-test-report.md](file:///d:/Work/Other/ReadLator/wave1-test-report.md)) · **Wave 2 (v7.20)** แก้ไขครบ **6 / 6 รายการ** (`1/18` → `18/18`, [wave2-test-report.md](file:///d:/Work/Other/ReadLator/wave2-test-report.md))
+> **ความคืบหน้าล่าสุด:** **Wave 1 (v7.19)** แก้ไขครบ **15 / 15 รายการ** (`0/15` → `15/15`, [wave1-test-report.md](file:///d:/Work/Other/ReadLator/wave1-test-report.md)) · **Wave 2 (v7.20)** แก้ไขครบ **6 / 6 รายการ** (`1/18` → `18/18`, [wave2-test-report.md](file:///d:/Work/Other/ReadLator/wave2-test-report.md)) · **Wave 3 (v7.21)** แก้ไขครบ **12 / 12 รายการ** (`0/10` → `10/10`, [wave3-test-report.md](file:///d:/Work/Other/ReadLator/wave3-test-report.md))
 > **เป้าหมาย:** รวบรวม **ทุกช่องโหว่ด้านความปลอดภัย, บั๊กข้อมูลสูญหาย/ไฟล์พัง, Race Condition/Crash, คอขวดความเร็ว/แรม/TTFT, ความเสถียรเมื่อรองรับนิยายขนาดใหญ่ (500–2,000 ตอน / 1,000+ Glossary), และจุดปรับจูน UI** แบบครบจบในไฟล์เดียวสำหรับหยิบไปแก้เป็น Wave ได้ทันที
 
 ---
@@ -23,7 +23,7 @@
 | # | ระดับ | หมวด | หัวข้อ | ไฟล์หลัก |
 |---:|---|---|---|---|
 | **1** | ✅ Fixed (v7.19) | Reliability / Data | Two-Pass Polish Resume ซ้ำซ้อนและทิ้ง Draft รอบ 1 | `TranslationPipeline.cs` |
-| **2** | 🔴 Critical | Data / Scalability | SQLite FTS5 `DELETE` ทำ Full-Table Scan ทุก Chunk + DB โต 2 เท่า | `NovelDatabase.cs`, `NovelRepository.cs` |
+| **2** | ✅ Fixed (v7.21) | Data / Scalability | SQLite FTS5 `DELETE` ทำ Full-Table Scan ทุก Chunk + DB โต 2 เท่า | `NovelDatabase.cs`, `NovelRepository.cs` |
 | **3** | ✅ Fixed (v7.19) | Concurrency / Data | SQLite `BEGIN DEFERRED` เกิด `SQLITE_BUSY` Deadlock ระหว่างแปล Parallel | `NovelRepository.cs` |
 | **4** | ✅ Fixed (v7.19) | Data Safety | `RestoreFrom` เขียนทับ DB จริงด้วยไฟล์เปล่า/พังได้ ไร้ Integrity Check | `NovelDatabase.cs` |
 | **5** | ✅ Fixed (v7.20) | Security (SSRF) | `WebChapterImportService` SSRF Bypass (DNS, Auto-Redirect ก่อนตรวจ, `[::ffff:127.0.0.1]`, CGNAT) | `WebChapterImportService.cs` |
@@ -57,9 +57,9 @@
 | **33** | 🟠 High | Tokens / Quality | `GlossaryExtractor.TruncateWords` ทำลาย `\n` และส่งได้ถึง 35k+ Tokens สำหรับ CJK/ไทย | `GlossaryExtractor.cs` |
 | **34** | 🟠 High | TTFT / Reliability | `GlossaryExtractor.ExtractNewTermsAsync` สืบทอด `ReasoningEffort` และพังบน `length` | `GlossaryExtractor.cs` |
 | **35** | 🟠 High | Reliability / Quality | `GlossaryExtractor.ParseAndFilterResults` ทิ้งทั้ง Array เมื่อเจอ Item เพี้ยน 1 ตัว & พลาด Trailing Comma | `GlossaryExtractor.cs` |
-| **36** | 🟠 High | Perf / Memory | `GetChaptersByStoryAsync` โหลดข้อความเต็มทั้ง 500–2,000 ตอนพร้อมกัน (160–350 MB RAM) | `NovelRepository.cs`, `DomainModels.cs` |
-| **37** | 🟠 High | Perf / Reliability | `SearchFtsAsync` ตกไปใช้ Full-Table `LIKE` แทบทุกครั้ง + Bug quotes/`%`/`_`/case snippet | `NovelRepository.cs` |
-| **38** | 🟠 High | Performance | `PRAGMA synchronous = NORMAL` หลุดหายทุก Connection เพราะตั้งแค่ตอน `Initialize` | `NovelDatabase.cs` |
+| **36** | ✅ Fixed (v7.21) | Perf / Memory | `GetChaptersByStoryAsync` โหลดข้อความเต็มทั้ง 500–2,000 ตอนพร้อมกัน (160–350 MB RAM) | `NovelRepository.cs`, `DomainModels.cs` |
+| **37** | ✅ Fixed (v7.21) | Perf / Reliability | `SearchFtsAsync` ตกไปใช้ Full-Table `LIKE` แทบทุกครั้ง + Bug quotes/`%`/`_`/case snippet | `NovelRepository.cs` |
+| **38** | ✅ Fixed (v7.21) | Performance | `PRAGMA synchronous = NORMAL` หลุดหายทุก Connection เพราะตั้งแค่ตอน `Initialize` | `NovelDatabase.cs` |
 | **39** | 🟠 High | Memory / Scalability | `BuildMobileHtml` & `LocalWifiServer` LOH พุ่ง 5–6 เท่า ไร้ Streaming/Pagination/Gzip | `MobileExportService.cs`, `LocalWifiServer.cs` |
 | **40** | ✅ Fixed (v7.20) | Security | `ProtectApiKey` ตกกลับไปเก็บ API Key แบบ Plaintext เงียบๆ และไม่ Zero Unmanaged Buffer | `AppSettings.cs` |
 | **41** | 🟠 High | Data / Reliability | `ExportEpubAsync` ปล่อย XML Control Char ผิดสเปก & Truncate ไฟล์ปลายทางทันที | `MobileExportService.cs` |
@@ -68,7 +68,7 @@
 | **44** | ✅ Fixed (v7.20) | Security / Quality | `ExtractNextChapterUrl` ไม่ตรวจ Same-Domain ทำให้ Batch Import หลุดไปเว็บอื่นได้ | `WebChapterImportService.cs` |
 | **45** | 🟠 High | Perf / Race | `CustomFontService.GetCustomFonts` อ่านดิสก์ซ้ำ O(N²) + `/fonts/{i}` เปลี่ยน Index ระหว่าง Cache | `CustomFontService.cs`, `LocalWifiServer.cs` |
 | **46** | 🟠 High | Concurrency / Leak | `LocalWifiServer` Socket Leak + Use-after-Dispose `_cts` + Cross-Thread ViewModel Read | `LocalWifiServer.cs` |
-| **47** | 🟠 High | UI Perf / UX | `RefreshFilteredChapters` ล้างและเพิ่มทีละตัว ทำ Editor ว่าง/เขียนดิสก์/หลุด Caret/หลุด Select | `StoryListViewModel.cs`, `MainViewModel.cs`, `MainWindow.axaml.cs` |
+| **47** | ✅ Fixed (v7.21) | UI Perf / UX | `RefreshFilteredChapters` ล้างและเพิ่มทีละตัว ทำ Editor ว่าง/เขียนดิสก์/หลุด Caret/หลุด Select | `StoryListViewModel.cs`, `MainViewModel.cs`, `MainWindow.axaml.cs` |
 | **48** | 🟠 High | UI Perf | กดคีย์ & สตรีม `WordByWord` รัน `EstimateWordCount`/`Split`/`UpdateStoryProgress` บน UI Thread รัวๆ | `MainViewModel.cs`, `EditorViewModel.cs` |
 | **49** | ✅ Fixed (v7.19) | Data Safety | แก้ชื่อตอน (`Title`) ระหว่างกำลังแปลถูกข้ามตอน Save แล้วไม่เคยถูกบันทึกลง DB | `MainViewModel.cs` |
 | **50** | ✅ Fixed (v7.19) | Data Safety | เรียก `_autoSaveTimer.Stop()` โดยไม่ Flush ทำให้แก้ไขที่ค้างบน `SelectedChapter` หายเงียบ | `MainViewModel.cs` |
@@ -82,7 +82,7 @@
 | **58** | 🟠 High | Concurrency / Leak | `SettingsViewModel.RefreshModelsSilentAsync` Race ข้าม Backend + เมิน Factory + Window ค้างในแรม | `SettingsViewModel.cs`, `SettingsWindow.axaml.cs` |
 | **59** | 🟠 High | UI Perf / Crash | `GlossaryViewModel` ลูป O(N²), แจ้งเตือน Collection 1,000+ ครั้ง, CSV Import N-Transaction & `async void` แครช | `GlossaryViewModel.cs`, `GlossaryWindow.axaml.cs` |
 | **60** | 🟠 High | Data Safety / Perf | `CombineSourceParagraphs` ลบช่องว่างไม่สมมาตรกับฝั่งแปล ทำย่อหน้าเยื้องถาวร + Rebuild ทุกคีย์ | `EditorViewModel.cs`, `MainViewModel.cs` |
-| **61** | 🟠 High | Perf / Scalability | `ImportWebChapterInternalAsync` โหลด 500–2,000 ตอนซ้ำทุกตอนที่นำเข้าเมื่อเปลี่ยนเรื่อง + Sync ซ้ำ 2 รอบ | `MainViewModel.cs` |
+| **61** | ✅ Fixed (v7.21) | Perf / Scalability | `ImportWebChapterInternalAsync` โหลด 500–2,000 ตอนซ้ำทุกตอนที่นำเข้าเมื่อเปลี่ยนเรื่อง + Sync ซ้ำ 2 รอบ | `MainViewModel.cs` |
 | **62** | 🟠 High | WebView2 Bug | `UnlockCopyProtectionScript` Capture-Phase `stopPropagation()` พัง `mousedown`/`mouseup` บนเว็บ (Cloudflare/เมนู) | `WebView2Host.cs`, `BrowserImportWindow.axaml.cs` |
 | **63** | 🟠 High | Leak / Crash | `BrowserImportWindow` ไม่ Unsubscribe Event + อ่าน `CoreWebView2` หลังปิดหน้าต่างแล้วแครช | `BrowserImportWindow.axaml.cs` |
 | **64** | 🟠 High | Leak / Stability | `WebView2Host` รั่วโฟลเดอร์ `%TEMP%` 5–20MB, Init/Destroy Race, ขาด `ProcessFailed` & Multi-DPI | `WebView2Host.cs` |
@@ -110,12 +110,12 @@
 | **86** | 🟡 Medium | Quality | `OutputValidator` ตัด Glossary สั้นแบบ Substring บังอังกฤษตกหล่น + ข้ามประโยคสั้น ≤ 40 ตัว | `OutputValidator.cs` |
 | **87** | 🟡 Medium | Quality / Reliability | `TrySplitInHalf` แทรกช่องว่างใส่ข้อความ CJK และแบ่งไม่ได้ถ้าเป็นข้อความ CJK/ไทยไร้จุด | `TranslationPipeline.cs` |
 | **88** | 🟡 Medium | Reliability / Perf | `finally` ใน Pipeline ทับ Error จริงถ้า `pendingSaveTask` พัง + Query ตอนก่อนหน้าเกินจำเป็น | `TranslationPipeline.cs` |
-| **89** | 🟡 Medium | Resource Leak | `NovelDatabase.BackupTo` เปิด Pooling ค้าง ล็อกไฟล์ Backup จนกว่าจะปิดโปรแกรม | `NovelDatabase.cs` |
+| **89** | ✅ Fixed (v7.21) | Resource Leak | `NovelDatabase.BackupTo` เปิด Pooling ค้าง ล็อกไฟล์ Backup จนกว่าจะปิดโปรแกรม | `NovelDatabase.cs` |
 | **90** | ✅ Fixed (v7.20) | Security / Reliability | ต่อ Connection String แบบ String Interpolation พังถ้า Path มีเครื่องหมาย `;` | `NovelDatabase.cs` |
-| **91** | 🟡 Medium | Perf / UI Freeze | `CreateConnection` & SQLite Sync-over-Async บล็อก UI Thread สูงสุด 5 วิเมื่อเกิด Lock | `NovelDatabase.cs`, `NovelRepository.cs` |
+| **91** | ✅ Fixed (v7.21) | Perf / UI Freeze | `CreateConnection` & SQLite Sync-over-Async บล็อก UI Thread สูงสุด 5 วิเมื่อเกิด Lock | `NovelDatabase.cs`, `NovelRepository.cs` |
 | **92** | 🟡 Medium | Data Safety | `AppSettings` Load/Save เสี่ยงหาย (`.tmp` ตายตัว, ไม่ Flush ลงดิสก์, JSON พังแล้วลบทิ้ง, `Shortkeys==null`, ไร้ Bounds Check) | `AppSettings.cs` |
-| **93** | 🟡 Medium | Data Safety | `SyncParagraphTranslationAsync` แก้ Chunk แรกที่ซ้ำแทน Chunk จริงเมื่อย่อหน้าซ้ำกัน | `NovelRepository.cs` |
-| **94** | 🟡 Medium | Perf / Data | `SaveChunksAsync` สแกน O(M²) & `ReplaceTranslatedText...` ใช้ Regex ไม่ Compile + Case ตายตัว | `NovelRepository.cs` |
+| **93** | ✅ Fixed (v7.21) | Data Safety | `SyncParagraphTranslationAsync` แก้ Chunk แรกที่ซ้ำแทน Chunk จริงเมื่อย่อหน้าซ้ำกัน | `NovelRepository.cs` |
+| **94** | ✅ Fixed (v7.21) | Perf / Data | `SaveChunksAsync` สแกน O(M²) & `ReplaceTranslatedText...` ใช้ Regex ไม่ Compile + Case ตายตัว | `NovelRepository.cs` |
 | **95** | 🟡 Medium | Quality / Perf | `MobileExportService.SplitParagraphs` รวมนิยายขึ้นบรรทัดเดียว `\n` เป็นก้อนเดียว & Alloc ซ้ำ | `MobileExportService.cs` |
 | **96** | 🟡 Medium | Perf / ReDoS | `SmartChapterNaming` Split ทั้งตอนเพื่ออ่าน 5 บรรทัด + Regex ไร้ Timeout + Thrash Cache | `SmartChapterNaming.cs` |
 | **97** | 🟡 Medium | Memory / Data | `TextExportImportService` ต่อข้อความทั้งเรื่องใน `StringBuilder`, นำเข้า `.txt` ไร้เพดาน & เพี้ยน ANSI | `TextExportImportService.cs` |
@@ -124,14 +124,14 @@
 | **100** | 🟡 Medium | Performance | `WebChapterImportService` สแกน `doc.All.ToList()` ทั้ง DOM & ใช้ Regex ไม่ Compile ในลูป | `WebChapterImportService.cs` |
 | **101** | 🟡 Medium | Reliability / Data | `CustomFontService` เมิน `encodingId`, ทับไฟล์ฟอนต์ชื่อชนกัน & ลบไม่ครบเมื่อไฟล์โดนล็อก | `CustomFontService.cs` |
 | **102** | 🟡 Medium | Security / Offline | `MobileExportService` แทรก `DEFAULT_FONT_KEY`/CSS ไม่ Escape & โหลด Google Fonts จากเน็ต | `MobileExportService.cs` |
-| **103** | 🟡 Medium | Data Safety | `NovelDatabase.Initialize` Drop/Create Trigger นอก Transaction & Backfill ไม่ซ่อม Drift | `NovelDatabase.cs` |
+| **103** | ✅ Fixed (v7.21) | Data Safety | `NovelDatabase.Initialize` Drop/Create Trigger นอก Transaction & Backfill ไม่ซ่อม Drift | `NovelDatabase.cs` |
 | **104** | 🟡 Medium | Concurrency / State | `ParallelBatchContext` แครชถ้ามี Chapter ID ซ้ำ & นับตอน Error/Cancel เป็น "เสร็จ" | `MainViewModel.cs` |
 | **105** | 🟡 Medium | State Corruption | `OnSelectedChapterChanged(null)` ไม่ล้าง `Editor.ParagraphPairs` & `ActiveGlossary` | `MainViewModel.cs` |
 | **106** | 🟡 Medium | Concurrency / Data | `InsertChapterBeforeAsync`/`AfterAsync` ขาด Guard `IsTranslating` & ไม่ Flush Save ก่อนสลับ | `MainViewModel.cs` |
 | **107** | 🟡 Medium | UI Perf / State | `ReorderChaptersAsync` O(N×M), คืน `IsSelected` ให้ตอนที่ถูกกรองซ่อน & ไม่แจ้ง Update นับจำนวน | `MainViewModel.cs` |
 | **108** | 🟡 Medium | Perf / Crash | `DeleteChapterAsync` & `ImportTxtFilesAsync` ยิง N Transaction, ไร้ `try/catch` & ไม่จำ Story ก่อน Await | `MainViewModel.cs` |
 | **109** | 🟡 Medium | Data / Crash | Export/Backup/Restore/Wi-Fi ขาด `try/catch`, ขาด `SanitizeFileName`, และ `Restore` ไม่ล้าง Cache/Server | `MainViewModel.cs` |
-| **110** | 🟡 Medium | Crash / Perf | `LoadInitialDataAsync` ไร้ `try/catch` + โหลดเรื่องใส่ 2,000 ตอนทีละตัว (4,000+ Events) | `MainViewModel.cs` |
+| **110** | ✅ Fixed (v7.21) | Crash / Perf | `LoadInitialDataAsync` ไร้ `try/catch` + โหลดเรื่องใส่ 2,000 ตอนทีละตัว (4,000+ Events) | `MainViewModel.cs` |
 | **111** | 🟡 Medium | UI Performance | `SelectedChaptersCount` สแกน LINQ ซ้ำ 4–7 รอบ/คลิก & `ReadingChapterPositionText` รันทุกคีย์ | `MainViewModel.cs` |
 | **112** | 🟡 Medium | Crash / Data | `SettingsViewModel`: ลบฟอนต์ไร้ `try/catch`, ขาด Clamp `Temperature`/`AutoSaveDelay`, ยอม Save Key พัง | `SettingsViewModel.cs` |
 | **113** | 🟡 Medium | Crash / Perf | `GlossaryViewModel`: NRE ถ้าคอลัมน์เป็น NULL, Cast Enum `-1` ลง DB, แก้ 1 ตัวโหลดใหม่ทั้งตาราง | `GlossaryViewModel.cs` |
@@ -482,7 +482,7 @@
 |---|---|---|
 | **✅ Wave 1 (v7.19)** | **กันแครช & ข้อมูลหาย (Critical Data/Race) — 15/15 ผ่าน ([wave1-test-report.md](file:///d:/Work/Other/ReadLator/wave1-test-report.md))** | `#1, #3, #4, #9, #10, #11, #12, #13, #16, #49, #50, #51, #54, #55, #71` |
 | **✅ Wave 2 (v7.20)** | **อุดช่องโหว่ความปลอดภัย (Security) — 18/18 ผ่าน ([wave2-test-report.md](file:///d:/Work/Other/ReadLator/wave2-test-report.md))** | `#5, #6, #7, #40, #44, #90` |
-| **Wave 3** | **ความเร็ว SQLite & นิยาย 500–2,000 ตอน (Scalability)** | `#2, #36, #37, #38, #47, #61, #89, #91, #93, #94, #103, #110` |
+| **✅ Wave 3 (v7.21)** | **ความเร็ว SQLite & นิยาย 500–2,000 ตอน (Scalability) — 10/10 ผ่าน ([wave3-test-report.md](file:///d:/Work/Other/ReadLator/wave3-test-report.md))** | `#2, #36, #37, #38, #47, #61, #89, #91, #93, #94, #103, #110` |
 | **Wave 4** | **ลื่นไหลหน้าจอ UI, Virtualization, Streaming & Leaks** | `#14, #15, #48, #52, #53, #56–#70, #72–#74, #104–#124` |
 | **Wave 5** | **เพิ่มความเร็ว AI (KV-Cache/SSE/TTFT) & คุณภาพคำแปล** | `#17–#35, #75–#88, #125–#129` |
 | **Wave 6** | **ส่งออกมือถือ/ฟอนต์/เว็บ & เก็บงานละเอียด** | `#8, #39, #41–#43, #45, #46, #92, #95–#102, #130–#140` |

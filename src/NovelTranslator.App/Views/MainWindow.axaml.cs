@@ -750,6 +750,8 @@ public partial class MainWindow : Window
             }
         };
 
+        ViewModel.OnFilteredChaptersRefreshed = SyncListBoxSelectionFromViewModel;
+
         // ตรวจจับการเลื่อนหน้าในโหมดอ่านหนังสือเพื่อควบคุม Auto-hide แถบ Minimal ด้านบน
         ReadingScrollViewer.ScrollChanged += (_, _) =>
         {
@@ -1244,7 +1246,7 @@ public partial class MainWindow : Window
 
     private void OnChapterListBoxSelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (ViewModel == null || _isInternalSelectionSync) return;
+        if (ViewModel == null || _isInternalSelectionSync || ViewModel.IsRefreshingFilteredChapters) return;
 
         var selectedSet = ChapterListBox.SelectedItems?.OfType<Chapter>().ToHashSet() ?? new HashSet<Chapter>();
         foreach (var c in ViewModel.Chapters)
@@ -1288,11 +1290,14 @@ public partial class MainWindow : Window
         try
         {
             ChapterListBox.SelectedItems?.Clear();
-            foreach (var c in ViewModel.Chapters.Where(ch => ch.IsSelected))
+            foreach (var c in ViewModel.FilteredChapters.Where(ch => ch.IsSelected))
             {
                 ChapterListBox.SelectedItems?.Add(c);
             }
-            if (ViewModel.SelectedChapter != null && ChapterListBox.SelectedItems != null && !ChapterListBox.SelectedItems.Contains(ViewModel.SelectedChapter))
+            if (ViewModel.SelectedChapter != null &&
+                ViewModel.FilteredChapters.Contains(ViewModel.SelectedChapter) &&
+                ChapterListBox.SelectedItems != null &&
+                !ChapterListBox.SelectedItems.Contains(ViewModel.SelectedChapter))
             {
                 ChapterListBox.SelectedItems.Add(ViewModel.SelectedChapter);
             }

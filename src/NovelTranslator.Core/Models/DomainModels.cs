@@ -86,6 +86,11 @@ public class Chapter : INotifyPropertyChanged
     public string OriginalText { get; set; } = string.Empty;
     public string TranslatedText { get; set; } = string.Empty;
 
+    // Metadata for lazy body loading on large stories (defaults keep in-memory chapters treated as loaded)
+    public bool IsContentLoaded { get; set; } = true;
+    public bool HasOriginalContentSummary { get; set; }
+    public bool HasTranslatedContentSummary { get; set; }
+
     public ChapterStatus Status
     {
         get => _status;
