@@ -55,6 +55,15 @@ public interface ILlmClient
         CancellationToken cancellationToken = default)
         => StreamChatAsync(messages, temperature, modelOverride, cancellationToken);
 
+    IAsyncEnumerable<string> StreamChatAsync(
+        IEnumerable<ChatMessage> messages,
+        float temperature,
+        string? modelOverride,
+        ReasoningEffortMode? reasoningEffortOverride,
+        Action<int>? onReasoningProgress,
+        CancellationToken cancellationToken = default)
+        => StreamChatAsync(messages, temperature, modelOverride, reasoningEffortOverride, cancellationToken);
+
     Task<List<ModelInfo>> GetModelsAsync(CancellationToken cancellationToken = default);
 
     Task<(bool Success, string Message)> TestConnectionAsync(CancellationToken cancellationToken = default);

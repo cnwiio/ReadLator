@@ -1619,23 +1619,32 @@ public partial class MainViewModel : ObservableObject
         await TranslateBatchChaptersAsync(new List<Chapter> { target }, forceRetranslate: true);
     }
 
+    private readonly object _fakeProgressLock = new();
+
     private void StartFakeProgressTimer(double basePercent, double spanPercent)
     {
-        _fakeProgressTimer?.Stop();
-        double currentSubProgress = 0.0;
-        _fakeProgressTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
-        _fakeProgressTimer.Tick += (_, _) =>
+        lock (_fakeProgressLock)
         {
-            currentSubProgress += (42.0 - currentSubProgress) * 0.08;
-            TranslationProgressPercentage = Math.Min(99.0, basePercent + (spanPercent * (Math.Min(45.0, currentSubProgress) / 100.0)));
-        };
-        _fakeProgressTimer.Start();
+            _fakeProgressTimer?.Stop();
+            double currentSubProgress = 0.0;
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+            timer.Tick += (_, _) =>
+            {
+                currentSubProgress += (42.0 - currentSubProgress) * 0.08;
+                TranslationProgressPercentage = Math.Min(99.0, basePercent + (spanPercent * (Math.Min(45.0, currentSubProgress) / 100.0)));
+            };
+            _fakeProgressTimer = timer;
+            timer.Start();
+        }
     }
 
     private void StopFakeProgressTimer()
     {
-        _fakeProgressTimer?.Stop();
-        _fakeProgressTimer = null;
+        lock (_fakeProgressLock)
+        {
+            _fakeProgressTimer?.Stop();
+            _fakeProgressTimer = null;
+        }
     }
 
     private async Task TranslateBatchChaptersAsync(List<Chapter> targets, bool forceRetranslate)

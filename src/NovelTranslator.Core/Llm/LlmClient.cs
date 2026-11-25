@@ -28,6 +28,15 @@ public class LlmClient : ILlmClient
         ex.Data["FinishReason"] = "length";
         return ex;
     }
+
+    private static InvalidOperationException CreateContentFilterException(string url)
+    {
+        var ex = new InvalidOperationException(
+            $"ข้อความถูกบล็อกโดยตัวกรองเนื้อหาของ AI (finish_reason: content_filter)\n\n[Debug Info]\nEndpoint: {url}");
+        ex.Data["FinishReason"] = "content_filter";
+        return ex;
+    }
+
     private static readonly SocketsHttpHandler SharedHandler = CreateSharedHandler();
     private static readonly HttpClient SharedHttpClient = new(SharedHandler, disposeHandler: false)
     {
@@ -36,9 +45,18 @@ public class LlmClient : ILlmClient
 
     private const int MaxTransientRetries = 3;
     private const int MaxErrorPayloadPreviewChars = 2000;
+    private static readonly TimeSpan ErrorBodyReadTimeout = TimeSpan.FromSeconds(15);
+
+    private const byte CapNoReasoning = 1 << 0;
+    private const byte CapUseMaxCompletionTokens = 1 << 1;
+    private const byte CapNoTemperature = 1 << 2;
+
     private static readonly ConcurrentDictionary<string, DateTimeOffset> HostRateLimitUntilUtc = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, byte> ModelCapabilityFlags = new(StringComparer.OrdinalIgnoreCase);
 
     internal static void ClearRateLimitCooldowns() => HostRateLimitUntilUtc.Clear();
+
+    internal static void ClearCapabilityCache() => ModelCapabilityFlags.Clear();
 
     internal static string FormatPayloadPreview(string? json)
     {
@@ -48,10 +66,30 @@ public class LlmClient : ILlmClient
             : $"{json.Substring(0, MaxErrorPayloadPreviewChars)}\n... [truncated, total {json.Length} chars]";
     }
 
+    internal static string FormatPayloadPreview(byte[]? utf8Json)
+    {
+        if (utf8Json == null || utf8Json.Length == 0) return string.Empty;
+        if (utf8Json.Length <= MaxErrorPayloadPreviewChars)
+        {
+            return Encoding.UTF8.GetString(utf8Json);
+        }
+
+        // Decode only a bounded slice so large prompt errors do not allocate megabytes of string garbage
+        int sampleBytes = Math.Min(utf8Json.Length, MaxErrorPayloadPreviewChars * 4);
+        string decodedSample = Encoding.UTF8.GetString(utf8Json, 0, sampleBytes);
+        string preview = decodedSample.Length <= MaxErrorPayloadPreviewChars
+            ? decodedSample
+            : decodedSample.Substring(0, MaxErrorPayloadPreviewChars);
+        return $"{preview}\n... [truncated, total {utf8Json.Length} bytes]";
+    }
+
     private static string GetHostKey(string url)
         => Uri.TryCreate(url, UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.Authority)
             ? uri.Authority
             : url;
+
+    private static string GetModelCapabilityKey(string hostKey, string targetModel)
+        => $"{hostKey}|{targetModel}";
 
     private readonly HttpClient _httpClient;
     private readonly AppSettings _settings;
@@ -97,9 +135,17 @@ public class LlmClient : ILlmClient
             {
                 return await ConnectSocketAsync(new IPEndPoint(IPAddress.Loopback, port), cancellationToken);
             }
-            catch (SocketException)
+            catch (SocketException ipv4Ex)
             {
-                return await ConnectSocketAsync(new IPEndPoint(IPAddress.IPv6Loopback, port), cancellationToken);
+                try
+                {
+                    return await ConnectSocketAsync(new IPEndPoint(IPAddress.IPv6Loopback, port), cancellationToken);
+                }
+                catch (SocketException)
+                {
+                    // Preserve IPv4 connection-refused reason so fail-fast checks remain accurate
+                    throw ipv4Ex;
+                }
             }
         }
 
@@ -137,13 +183,19 @@ public class LlmClient : ILlmClient
         return TimeSpan.FromSeconds(timeoutSeconds);
     }
 
-    private static HttpRequestMessage CreateRequest(HttpMethod method, string url)
+    private static HttpRequestMessage CreateRequest(HttpMethod method, string url, bool disableCompression = false)
     {
-        return new HttpRequestMessage(method, url)
+        var req = new HttpRequestMessage(method, url)
         {
             Version = HttpVersion.Version20,
             VersionPolicy = HttpVersionPolicy.RequestVersionOrLower
         };
+        if (disableCompression)
+        {
+            req.Headers.AcceptEncoding.Clear();
+            req.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("identity"));
+        }
+        return req;
     }
 
     /// <summary>
@@ -161,6 +213,7 @@ public class LlmClient : ILlmClient
         {
             string url = GetModelsUrl();
             using var request = CreateRequest(HttpMethod.Head, url);
+            ApplyHeaders(request);
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
             using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token);
@@ -177,26 +230,29 @@ public class LlmClient : ILlmClient
 
     internal string BuildEndpointUrl(string suffix)
     {
-        string baseUrl = (_settings.BaseUrl ?? string.Empty).Trim().TrimEnd('/');
+        string baseUrl = (_settings.BaseUrl ?? string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(baseUrl))
         {
             throw new InvalidOperationException("กรุณาระบุ Base URL ของผู้ให้บริการ AI ในหน้าตั้งค่าก่อนใช้งาน");
         }
 
-        if (baseUrl.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+        int queryIdx = baseUrl.IndexOf('?');
+        string queryPart = queryIdx >= 0 ? baseUrl.Substring(queryIdx) : string.Empty;
+        string pathPart = (queryIdx >= 0 ? baseUrl.Substring(0, queryIdx) : baseUrl).TrimEnd('/');
+
+        if (pathPart.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
         {
-            baseUrl = baseUrl.Substring(0, baseUrl.Length - "/chat/completions".Length).TrimEnd('/');
+            pathPart = pathPart.Substring(0, pathPart.Length - "/chat/completions".Length).TrimEnd('/');
         }
-        else if (baseUrl.EndsWith("/models", StringComparison.OrdinalIgnoreCase))
+        else if (pathPart.EndsWith("/models", StringComparison.OrdinalIgnoreCase))
         {
-            baseUrl = baseUrl.Substring(0, baseUrl.Length - "/models".Length).TrimEnd('/');
+            pathPart = pathPart.Substring(0, pathPart.Length - "/models".Length).TrimEnd('/');
         }
 
-        if (VersionedEndpointSuffixRegex.IsMatch(baseUrl))
-        {
-            return $"{baseUrl}{suffix}";
-        }
-        return $"{baseUrl}/v1{suffix}";
+        string resolved = VersionedEndpointSuffixRegex.IsMatch(pathPart)
+            ? $"{pathPart}{suffix}"
+            : $"{pathPart}/v1{suffix}";
+        return string.IsNullOrEmpty(queryPart) ? resolved : $"{resolved}{queryPart}";
     }
 
     private string GetCompletionsUrl() => BuildEndpointUrl("/chat/completions");
@@ -222,14 +278,22 @@ public class LlmClient : ILlmClient
         IEnumerable<ChatMessage> messages,
         float temperature,
         CancellationToken cancellationToken = default)
-        => StreamChatAsync(messages, temperature, null, null, cancellationToken);
+        => StreamChatAsync(messages, temperature, null, null, null, cancellationToken);
 
     public IAsyncEnumerable<string> StreamChatAsync(
         IEnumerable<ChatMessage> messages,
         float temperature,
         string? modelOverride,
         CancellationToken cancellationToken = default)
-        => StreamChatAsync(messages, temperature, modelOverride, null, cancellationToken);
+        => StreamChatAsync(messages, temperature, modelOverride, null, null, cancellationToken);
+
+    public IAsyncEnumerable<string> StreamChatAsync(
+        IEnumerable<ChatMessage> messages,
+        float temperature,
+        string? modelOverride,
+        ReasoningEffortMode? reasoningEffortOverride,
+        CancellationToken cancellationToken = default)
+        => StreamChatAsync(messages, temperature, modelOverride, reasoningEffortOverride, null, cancellationToken);
 
     public Dictionary<string, object> BuildRequestPayload(
         string targetModel,
@@ -291,6 +355,7 @@ public class LlmClient : ILlmClient
         float temperature,
         string? modelOverride,
         ReasoningEffortMode? reasoningEffortOverride,
+        Action<int>? onReasoningProgress,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         string targetModel = !string.IsNullOrWhiteSpace(modelOverride)
@@ -303,25 +368,32 @@ public class LlmClient : ILlmClient
 
         string url = GetCompletionsUrl();
         var requestBody = BuildRequestPayload(targetModel, messages, temperature, reasoningEffortOverride);
+        DateTimeOffset streamWaitedUntil = DateTimeOffset.MinValue;
 
         for (int streamAttempt = 0; ; streamAttempt++)
         {
-            var sendResult = await SendChatWithTransientRetryAsync(url, requestBody, cancellationToken);
+            var sendResult = await SendChatWithTransientRetryAsync(url, targetModel, requestBody, streamWaitedUntil, cancellationToken);
+            streamWaitedUntil = sendResult.WaitedUntil;
             using HttpResponseMessage response = sendResult.Response;
-            string currentJson = sendResult.SerializedJson;
+            string payloadPreview = sendResult.PayloadPreview;
 
             string? mediaType = response.Content.Headers.ContentType?.MediaType;
             if (string.Equals(mediaType, "application/json", StringComparison.OrdinalIgnoreCase))
             {
-                string fullJson = await response.Content.ReadAsStringAsync(cancellationToken);
-                var parsedNonStream = ParseNonStreamingChatJson(fullJson, url, currentJson);
+                TimeSpan bodyTimeout = StreamReadTimeoutOverride ?? GetRequestTimeout();
+                string fullJson = await ReadStringWithTimeoutAsync(response.Content, bodyTimeout, url, payloadPreview, cancellationToken);
+                var parsedNonStream = ParseNonStreamingChatJson(fullJson, url, payloadPreview);
                 if (!string.IsNullOrEmpty(parsedNonStream.Text))
                 {
                     yield return parsedNonStream.Text;
                 }
-                if (parsedNonStream.TruncatedByLength)
+                if (parsedNonStream.FinishReason == ParsedFinishReason.Length)
                 {
                     throw CreateLengthTruncationException(url);
+                }
+                if (parsedNonStream.FinishReason == ParsedFinishReason.ContentFilter)
+                {
+                    throw CreateContentFilterException(url);
                 }
                 yield break;
             }
@@ -332,6 +404,8 @@ public class LlmClient : ILlmClient
 
             using (var stream = await response.Content.ReadAsStreamAsync(cancellationToken))
             using (var reader = new StreamReader(stream, Encoding.UTF8))
+            using (var idleCts = new CancellationTokenSource())
+            using (var cancelReg = cancellationToken.Register(static s => ((CancellationTokenSource)s!).Cancel(), idleCts))
             {
                 TimeSpan streamIdleTimeout = StreamReadTimeoutOverride ?? GetRequestTimeout();
 
@@ -343,7 +417,7 @@ public class LlmClient : ILlmClient
                     bool retryThisRead = false;
                     try
                     {
-                        line = await ReadLineWithIdleTimeoutAsync(reader, streamIdleTimeout, url, currentJson, cancellationToken);
+                        line = await ReadLineWithIdleTimeoutAsync(reader, idleCts, streamIdleTimeout, url, payloadPreview, cancellationToken);
                     }
                     catch (Exception ex) when (!cancellationToken.IsCancellationRequested
                         && !yieldedAny
@@ -360,88 +434,109 @@ public class LlmClient : ILlmClient
                     }
 
                     if (line == null) break;
-                    if (string.IsNullOrWhiteSpace(line)) continue;
 
-                    ReadOnlySpan<char> span = line.AsSpan().Trim();
-                    if (span.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                    ReadOnlySpan<char> span = line.AsSpan();
+                    int trimStart = 0;
+                    while (trimStart < span.Length && char.IsWhiteSpace(span[trimStart])) trimStart++;
+                    int trimEnd = span.Length - 1;
+                    while (trimEnd >= trimStart && char.IsWhiteSpace(span[trimEnd])) trimEnd--;
+                    if (trimEnd < trimStart) continue;
+
+                    var trimmedSpan = span.Slice(trimStart, trimEnd - trimStart + 1);
+                    if (!trimmedSpan.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) continue;
+
+                    int dataStart = trimStart + 5;
+                    while (dataStart <= trimEnd && char.IsWhiteSpace(span[dataStart])) dataStart++;
+                    int dataEnd = trimEnd;
+                    while (dataEnd >= dataStart && char.IsWhiteSpace(span[dataEnd])) dataEnd--;
+                    int dataLen = dataEnd - dataStart + 1;
+                    if (dataLen <= 0) continue;
+
+                    if (span.Slice(dataStart, dataLen).Equals("[DONE]", StringComparison.Ordinal))
                     {
-                        ReadOnlySpan<char> dataSpan = span.Slice(5).Trim();
-                        if (dataSpan.Equals("[DONE]", StringComparison.Ordinal))
-                        {
-                            // Drain trailing HTTP/1.1 chunked terminator so SocketsHttpHandler returns the socket to the Keep-Alive pool
-                            await DrainToEofQuietlyAsync(reader, cancellationToken);
-                            break;
-                        }
+                        // Drain trailing HTTP/1.1 chunked terminator so SocketsHttpHandler returns the socket to the Keep-Alive pool
+                        await DrainToEofQuietlyAsync(reader, cancellationToken);
+                        break;
+                    }
 
-                        JsonDocument? doc = null;
-                        try
-                        {
-                            doc = JsonDocument.Parse(dataSpan.ToString());
-                        }
-                        catch (JsonException)
-                        {
-                            // ข้ามบรรทัด JSON ที่ผิดรูปแบบ
-                            continue;
-                        }
+                    JsonDocument? doc = null;
+                    try
+                    {
+                        doc = JsonDocument.Parse(line.AsMemory(dataStart, dataLen));
+                    }
+                    catch (JsonException)
+                    {
+                        continue;
+                    }
 
-                        string? chunkText = null;
-                        bool truncatedByLength = false;
-                        using (doc)
-                        {
-                            ThrowIfJsonError(doc.RootElement, url, currentJson);
+                    string? chunkText = null;
+                    ParsedFinishReason finishReason = ParsedFinishReason.None;
+                    using (doc)
+                    {
+                        ThrowIfJsonError(doc.RootElement, url, payloadPreview);
 
-                            if (doc.RootElement.TryGetProperty("choices", out var choices) &&
-                                choices.ValueKind == JsonValueKind.Array &&
-                                choices.GetArrayLength() > 0)
+                        if (doc.RootElement.TryGetProperty("choices", out var choices) &&
+                            choices.ValueKind == JsonValueKind.Array &&
+                            choices.GetArrayLength() > 0)
+                        {
+                            var firstChoice = choices[0];
+                            if (firstChoice.TryGetProperty("delta", out var delta) &&
+                                delta.ValueKind == JsonValueKind.Object)
                             {
-                                var firstChoice = choices[0];
-                                if (firstChoice.TryGetProperty("delta", out var delta) &&
-                                    delta.ValueKind == JsonValueKind.Object)
+                                // Reasoning chunks (reasoning_content/reasoning) keep the stream alive and notify UI without polluting output.
+                                if ((delta.TryGetProperty("reasoning_content", out var rcProp)
+                                        && rcProp.ValueKind == JsonValueKind.String
+                                        && !rcProp.ValueEquals(""u8))
+                                    || (delta.TryGetProperty("reasoning", out var rProp)
+                                        && rProp.ValueKind == JsonValueKind.String
+                                        && !rProp.ValueEquals(""u8)))
                                 {
-                                    // Reasoning chunks (reasoning_content/reasoning) keep the stream alive and notify UI without polluting translated output.
-                                    if ((delta.TryGetProperty("reasoning_content", out var rcProp)
-                                            && rcProp.ValueKind == JsonValueKind.String
-                                            && !string.IsNullOrEmpty(rcProp.GetString()))
-                                        || (delta.TryGetProperty("reasoning", out var rProp)
-                                            && rProp.ValueKind == JsonValueKind.String
-                                            && !string.IsNullOrEmpty(rProp.GetString())))
-                                    {
-                                        reasoningChunks++;
-                                        OnReasoningProgress?.Invoke(reasoningChunks);
-                                    }
-                                    if (delta.TryGetProperty("content", out var contentProp) &&
-                                        contentProp.ValueKind == JsonValueKind.String)
-                                    {
-                                        chunkText = contentProp.GetString();
-                                    }
+                                    reasoningChunks++;
+                                    onReasoningProgress?.Invoke(reasoningChunks);
+                                    OnReasoningProgress?.Invoke(reasoningChunks);
                                 }
-                                else if (firstChoice.TryGetProperty("message", out var msg) &&
-                                         msg.ValueKind == JsonValueKind.Object &&
-                                         msg.TryGetProperty("content", out var msgContentProp) &&
-                                         msgContentProp.ValueKind == JsonValueKind.String)
+                                if (delta.TryGetProperty("content", out var contentProp) &&
+                                    contentProp.ValueKind == JsonValueKind.String)
                                 {
-                                    chunkText = msgContentProp.GetString();
+                                    chunkText = contentProp.GetString();
                                 }
+                            }
+                            else if (firstChoice.TryGetProperty("message", out var msg) &&
+                                     msg.ValueKind == JsonValueKind.Object &&
+                                     msg.TryGetProperty("content", out var msgContentProp) &&
+                                     msgContentProp.ValueKind == JsonValueKind.String)
+                            {
+                                chunkText = msgContentProp.GetString();
+                            }
 
-                                if (firstChoice.TryGetProperty("finish_reason", out var frProp) &&
-                                    frProp.ValueKind == JsonValueKind.String &&
-                                    string.Equals(frProp.GetString(), "length", StringComparison.OrdinalIgnoreCase))
+                            if (firstChoice.TryGetProperty("finish_reason", out var frProp) &&
+                                frProp.ValueKind == JsonValueKind.String)
+                            {
+                                if (frProp.ValueEquals("length"u8) || frProp.ValueEquals("max_tokens"u8))
                                 {
-                                    truncatedByLength = true;
+                                    finishReason = ParsedFinishReason.Length;
+                                }
+                                else if (frProp.ValueEquals("content_filter"u8))
+                                {
+                                    finishReason = ParsedFinishReason.ContentFilter;
                                 }
                             }
                         }
+                    }
 
-                        if (!string.IsNullOrEmpty(chunkText))
-                        {
-                            yieldedAny = true;
-                            yield return chunkText;
-                        }
+                    if (!string.IsNullOrEmpty(chunkText))
+                    {
+                        yieldedAny = true;
+                        yield return chunkText;
+                    }
 
-                        if (truncatedByLength)
-                        {
-                            throw CreateLengthTruncationException(url);
-                        }
+                    if (finishReason == ParsedFinishReason.Length)
+                    {
+                        throw CreateLengthTruncationException(url);
+                    }
+                    if (finishReason == ParsedFinishReason.ContentFilter)
+                    {
+                        throw CreateContentFilterException(url);
                     }
                 }
             }
@@ -449,12 +544,19 @@ public class LlmClient : ILlmClient
             if (shouldRetryStream)
             {
                 var delayFn = DelayAsync ?? Task.Delay;
-                await delayFn(TimeSpan.FromSeconds(Math.Pow(2, streamAttempt + 1)), cancellationToken);
+                await delayFn(WithJitter(TimeSpan.FromSeconds(Math.Pow(2, streamAttempt + 1))), cancellationToken);
                 continue;
             }
 
             yield break;
         }
+    }
+
+    private enum ParsedFinishReason
+    {
+        None,
+        Length,
+        ContentFilter
     }
 
     private static bool IsRetryableStreamReadFailure(Exception ex)
@@ -463,7 +565,7 @@ public class LlmClient : ILlmClient
             || ex is TimeoutException
             || ex.Message.Contains("Stream Timeout", StringComparison.Ordinal);
 
-    private static void ThrowIfJsonError(JsonElement root, string url, string json)
+    private static void ThrowIfJsonError(JsonElement root, string url, string payloadPreview)
     {
         if (!root.TryGetProperty("error", out var errorProp)) return;
 
@@ -471,18 +573,18 @@ public class LlmClient : ILlmClient
                         errorProp.TryGetProperty("message", out var msgProp)
             ? (msgProp.GetString() ?? errorProp.ToString())
             : errorProp.ToString();
-        throw new Exception($"AI Server ส่งข้อผิดพลาดระหว่างสตรีม: {errMsg}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{FormatPayloadPreview(json)}");
+        throw new Exception($"AI Server ส่งข้อผิดพลาดระหว่างสตรีม: {errMsg}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{payloadPreview}");
     }
 
-    private static (string? Text, bool TruncatedByLength) ParseNonStreamingChatJson(string fullJson, string url, string requestJson)
+    private static (string? Text, ParsedFinishReason FinishReason) ParseNonStreamingChatJson(string fullJson, string url, string payloadPreview)
     {
-        if (string.IsNullOrWhiteSpace(fullJson)) return (null, false);
+        if (string.IsNullOrWhiteSpace(fullJson)) return (null, ParsedFinishReason.None);
 
         using var doc = JsonDocument.Parse(fullJson);
-        ThrowIfJsonError(doc.RootElement, url, requestJson);
+        ThrowIfJsonError(doc.RootElement, url, payloadPreview);
 
         string? text = null;
-        bool truncated = false;
+        var finishReason = ParsedFinishReason.None;
         if (doc.RootElement.TryGetProperty("choices", out var choices) &&
             choices.ValueKind == JsonValueKind.Array &&
             choices.GetArrayLength() > 0)
@@ -504,24 +606,51 @@ public class LlmClient : ILlmClient
             }
 
             if (firstChoice.TryGetProperty("finish_reason", out var frProp) &&
-                frProp.ValueKind == JsonValueKind.String &&
-                string.Equals(frProp.GetString(), "length", StringComparison.OrdinalIgnoreCase))
+                frProp.ValueKind == JsonValueKind.String)
             {
-                truncated = true;
+                if (frProp.ValueEquals("length"u8) || frProp.ValueEquals("max_tokens"u8))
+                {
+                    finishReason = ParsedFinishReason.Length;
+                }
+                else if (frProp.ValueEquals("content_filter"u8))
+                {
+                    finishReason = ParsedFinishReason.ContentFilter;
+                }
             }
         }
 
-        return (text, truncated);
+        return (text, finishReason);
+    }
+
+    private static async Task<string> ReadStringWithTimeoutAsync(
+        HttpContent content,
+        TimeSpan timeout,
+        string url,
+        string payloadPreview,
+        CancellationToken cancellationToken)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(timeout);
+        try
+        {
+            await using var stream = await content.ReadAsStreamAsync(timeoutCts.Token);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            return await reader.ReadToEndAsync(timeoutCts.Token);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"การรับข้อมูลจาก AI หมดเวลาก่อนข้อมูลสมบูรณ์ (Timeout)\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{payloadPreview}", ex);
+        }
     }
 
     private static async Task<string?> ReadLineWithIdleTimeoutAsync(
         StreamReader reader,
+        CancellationTokenSource idleCts,
         TimeSpan idleTimeout,
         string url,
-        string json,
+        string payloadPreview,
         CancellationToken cancellationToken)
     {
-        using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         idleCts.CancelAfter(idleTimeout);
         try
         {
@@ -529,7 +658,14 @@ public class LlmClient : ILlmClient
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new Exception($"การเชื่อมต่อไปยัง AI หมดเวลาระหว่างรับข้อมูล (Stream Timeout)\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{FormatPayloadPreview(json)}", ex);
+            throw new Exception($"การเชื่อมต่อไปยัง AI หมดเวลาระหว่างรับข้อมูล (Stream Timeout)\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{payloadPreview}", ex);
+        }
+        finally
+        {
+            if (!idleCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                idleCts.CancelAfter(Timeout.InfiniteTimeSpan);
+            }
         }
     }
 
@@ -557,57 +693,102 @@ public class LlmClient : ILlmClient
         return false;
     }
 
-    private async Task<(HttpResponseMessage Response, string SerializedJson)> SendChatWithTransientRetryAsync(
+    private async Task<(HttpResponseMessage Response, string PayloadPreview, DateTimeOffset WaitedUntil)> SendChatWithTransientRetryAsync(
         string url,
+        string targetModel,
         Dictionary<string, object> payload,
+        DateTimeOffset initialWaitedUntil,
         CancellationToken cancellationToken)
     {
+        string hostKey = GetHostKey(url);
+        string capKey = GetModelCapabilityKey(hostKey, targetModel);
+
         bool adaptedMaxTokens = false;
         bool adaptedTemperature = false;
         bool adaptedReasoning = false;
-        string hostKey = GetHostKey(url);
+
+        if (ModelCapabilityFlags.TryGetValue(capKey, out byte cachedCaps))
+        {
+            if ((cachedCaps & CapNoReasoning) != 0)
+            {
+                payload.Remove("reasoning_effort");
+                payload.Remove("think");
+                adaptedReasoning = true;
+            }
+            if ((cachedCaps & CapUseMaxCompletionTokens) != 0 && payload.Remove("max_tokens", out var cachedMaxTok))
+            {
+                payload["max_completion_tokens"] = cachedMaxTok;
+                adaptedMaxTokens = true;
+            }
+            if ((cachedCaps & CapNoTemperature) != 0)
+            {
+                payload.Remove("temperature");
+                adaptedTemperature = true;
+            }
+        }
+
+        byte[] payloadBytes = JsonSerializer.SerializeToUtf8Bytes(payload);
+        string payloadPreview = FormatPayloadPreview(payloadBytes);
+        DateTimeOffset localWaitedUntil = initialWaitedUntil;
 
         for (int attempt = 0; ; )
         {
-            if (attempt == 0 && HostRateLimitUntilUtc.TryGetValue(hostKey, out var rateLimitUntil))
+            if (HostRateLimitUntilUtc.TryGetValue(hostKey, out var rateLimitUntil) && rateLimitUntil > localWaitedUntil)
             {
                 TimeSpan wait = rateLimitUntil - DateTimeOffset.UtcNow;
                 if (wait > TimeSpan.Zero)
                 {
+                    localWaitedUntil = rateLimitUntil;
                     var delayFn = DelayAsync ?? Task.Delay;
                     await delayFn(TimeSpan.FromSeconds(Math.Min(wait.TotalSeconds, 30.0)), cancellationToken);
                 }
             }
 
-            string json = JsonSerializer.Serialize(payload);
-            using var request = CreateRequest(HttpMethod.Post, url);
-            request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+            using var request = CreateRequest(HttpMethod.Post, url, disableCompression: true);
+            var content = new ByteArrayContent(payloadBytes);
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+            request.Content = content;
             ApplyHeaders(request);
 
             HttpResponseMessage response;
             try
             {
-                response = await SendChatRequestAsync(request, url, json, cancellationToken);
+                response = await SendChatRequestAsync(request, url, payloadPreview, cancellationToken);
             }
-            catch (Exception ex) when (ex.InnerException is HttpRequestException hre
-                && !IsLocalConnectionRefused(url, hre)
-                && attempt < MaxTransientRetries)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested
+                && attempt < MaxTransientRetries
+                && ((ex.InnerException is HttpRequestException hre && !IsLocalConnectionRefused(url, hre))
+                    || ex.InnerException is OperationCanceledException
+                    || ex is OperationCanceledException))
             {
                 attempt++;
                 var delayFn = DelayAsync ?? Task.Delay;
-                await delayFn(TimeSpan.FromSeconds(Math.Pow(2, attempt)), cancellationToken);
+                await delayFn(WithJitter(TimeSpan.FromSeconds(Math.Pow(2, attempt))), cancellationToken);
                 continue;
             }
 
-            if (IsTransientStatusCode(response.StatusCode) && attempt < MaxTransientRetries)
+            if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                TimeSpan rlDelay = GetTransientRetryDelay(response, attempt);
+                DateTimeOffset until = DateTimeOffset.UtcNow + rlDelay;
+                HostRateLimitUntilUtc.AddOrUpdate(hostKey, until, (_, prev) => until > prev ? until : prev);
+                localWaitedUntil = until;
+
+                if (attempt < MaxTransientRetries)
+                {
+                    try { await ReadStringWithTimeoutAsync(response.Content, ErrorBodyReadTimeout, url, payloadPreview, cancellationToken); } catch { }
+                    response.Dispose();
+
+                    attempt++;
+                    var delayFn = DelayAsync ?? Task.Delay;
+                    await delayFn(rlDelay, cancellationToken);
+                    continue;
+                }
+            }
+            else if (IsTransientStatusCode(response.StatusCode) && attempt < MaxTransientRetries)
             {
                 TimeSpan delay = GetTransientRetryDelay(response, attempt);
-                if (response.StatusCode == HttpStatusCode.TooManyRequests)
-                {
-                    DateTimeOffset until = DateTimeOffset.UtcNow + delay;
-                    HostRateLimitUntilUtc.AddOrUpdate(hostKey, until, (_, prev) => until > prev ? until : prev);
-                }
-                try { await response.Content.ReadAsStringAsync(cancellationToken); } catch { }
+                try { await ReadStringWithTimeoutAsync(response.Content, ErrorBodyReadTimeout, url, payloadPreview, cancellationToken); } catch { }
                 response.Dispose();
 
                 attempt++;
@@ -616,10 +797,11 @@ public class LlmClient : ILlmClient
                 continue;
             }
 
-            if (response.StatusCode == HttpStatusCode.BadRequest)
+            if (response.StatusCode == HttpStatusCode.BadRequest || response.StatusCode == HttpStatusCode.UnprocessableEntity)
             {
-                string errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+                string errorBody = await ReadStringWithTimeoutAsync(response.Content, ErrorBodyReadTimeout, url, payloadPreview, cancellationToken);
                 bool adapted = false;
+                byte newCapFlags = 0;
 
                 if (!adaptedMaxTokens
                     && (errorBody.Contains("max_completion_tokens", StringComparison.OrdinalIgnoreCase)
@@ -630,6 +812,7 @@ public class LlmClient : ILlmClient
                     payload["max_completion_tokens"] = maxTokValue;
                     adaptedMaxTokens = true;
                     adapted = true;
+                    newCapFlags |= CapUseMaxCompletionTokens;
                 }
 
                 if (!adaptedTemperature
@@ -641,6 +824,7 @@ public class LlmClient : ILlmClient
                 {
                     adaptedTemperature = true;
                     adapted = true;
+                    newCapFlags |= CapNoTemperature;
                 }
 
                 if (!adaptedReasoning
@@ -652,34 +836,48 @@ public class LlmClient : ILlmClient
                                 || errorBody.Contains("extra", StringComparison.OrdinalIgnoreCase)
                                 || errorBody.Contains("unrecognized", StringComparison.OrdinalIgnoreCase)
                                 || errorBody.Contains("not allowed", StringComparison.OrdinalIgnoreCase)
+                                || errorBody.Contains("not permitted", StringComparison.OrdinalIgnoreCase)
                                 || errorBody.Contains("not support", StringComparison.OrdinalIgnoreCase))))
                     && (payload.Remove("reasoning_effort") | payload.Remove("think")))
                 {
                     adaptedReasoning = true;
                     adapted = true;
+                    newCapFlags |= CapNoReasoning;
                 }
 
                 if (adapted)
                 {
+                    if (newCapFlags != 0)
+                    {
+                        ModelCapabilityFlags.AddOrUpdate(capKey, newCapFlags, (_, prev) => (byte)(prev | newCapFlags));
+                    }
+                    payloadBytes = JsonSerializer.SerializeToUtf8Bytes(payload);
+                    payloadPreview = FormatPayloadPreview(payloadBytes);
                     response.Dispose();
                     continue;
                 }
 
                 response.Dispose();
-                throw new Exception($"AI Server ตอบกลับสถานะข้อผิดพลาด {(int)response.StatusCode}: {errorBody}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{FormatPayloadPreview(json)}");
+                throw new Exception($"AI Server ตอบกลับสถานะข้อผิดพลาด {(int)response.StatusCode}: {errorBody}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{payloadPreview}");
             }
 
             if (!response.IsSuccessStatusCode)
             {
-                string errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+                string errorBody = await ReadStringWithTimeoutAsync(response.Content, ErrorBodyReadTimeout, url, payloadPreview, cancellationToken);
                 int status = (int)response.StatusCode;
                 response.Dispose();
-                throw new Exception($"AI Server ตอบกลับสถานะข้อผิดพลาด {status}: {errorBody}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{FormatPayloadPreview(json)}");
+                throw new Exception($"AI Server ตอบกลับสถานะข้อผิดพลาด {status}: {errorBody}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{payloadPreview}");
             }
 
-            HostRateLimitUntilUtc.TryRemove(hostKey, out _);
-            return (response, json);
+            // Do not delete shared host rate-limit cooldown on 200 OK; let active TTL expire naturally (#25).
+            return (response, payloadPreview, localWaitedUntil);
         }
+    }
+
+    private static TimeSpan WithJitter(TimeSpan baseDelay)
+    {
+        double jitterFactor = 0.8 + (Random.Shared.NextDouble() * 0.4); // +/- 20%
+        return TimeSpan.FromSeconds(Math.Max(0.5, baseDelay.TotalSeconds * jitterFactor));
     }
 
     private static TimeSpan GetTransientRetryDelay(HttpResponseMessage response, int attempt)
@@ -698,8 +896,7 @@ public class LlmClient : ILlmClient
             ? Math.Clamp(headerDelay.Value.TotalSeconds, 1.0, 30.0)
             : Math.Pow(2, attempt + 1); // 2s, 4s, 8s
 
-        double jitterFactor = 0.8 + (Random.Shared.NextDouble() * 0.4); // +/- 20%
-        return TimeSpan.FromSeconds(Math.Max(0.5, baseSeconds * jitterFactor));
+        return WithJitter(TimeSpan.FromSeconds(baseSeconds));
     }
 
     private static async Task DrainToEofQuietlyAsync(StreamReader reader, CancellationToken cancellationToken)
@@ -724,7 +921,7 @@ public class LlmClient : ILlmClient
     private async Task<HttpResponseMessage> SendChatRequestAsync(
         HttpRequestMessage request,
         string url,
-        string json,
+        string payloadPreview,
         CancellationToken cancellationToken)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -735,11 +932,11 @@ public class LlmClient : ILlmClient
         }
         catch (HttpRequestException ex)
         {
-            throw new Exception($"{FormatConnectionError(ex)}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{FormatPayloadPreview(json)}", ex);
+            throw new Exception($"{FormatConnectionError(ex)}\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{payloadPreview}", ex);
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new Exception($"การเชื่อมต่อไปยัง AI หมดเวลา (Timeout)\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{FormatPayloadPreview(json)}", ex);
+            throw new Exception($"การเชื่อมต่อไปยัง AI หมดเวลา (Timeout)\n\n[Debug Info]\nEndpoint: {url}\nPayload:\n{payloadPreview}", ex);
         }
     }
 
@@ -756,7 +953,7 @@ public class LlmClient : ILlmClient
             throw new Exception($"ไม่สามารถดึงรายชื่อโมเดลได้ (HTTP {(int)response.StatusCode})");
         }
 
-        string json = await response.Content.ReadAsStringAsync(cancellationToken);
+        string json = await ReadStringWithTimeoutAsync(response.Content, GetRequestTimeout(), url, string.Empty, cancellationToken);
         var models = new List<ModelInfo>();
         using var doc = JsonDocument.Parse(json);
 

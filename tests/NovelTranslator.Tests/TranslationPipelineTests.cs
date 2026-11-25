@@ -586,7 +586,7 @@ public class TranslationPipelineTests : IDisposable
         });
 
         using var httpClient = new System.Net.Http.HttpClient(handler);
-        var client = new LlmClient(new AppSettings { BaseUrl = "http://localhost:11434/v1", ModelName = "test-model" }, httpClient)
+        var client = new LlmClient(new AppSettings { BaseUrl = "http://mock-retry-429-503.local/v1", ModelName = "test-model" }, httpClient)
         {
             DelayAsync = (d, _) => { delays.Add(d); return Task.CompletedTask; }
         };
@@ -631,7 +631,7 @@ public class TranslationPipelineTests : IDisposable
         });
 
         using var httpClient = new System.Net.Http.HttpClient(handler);
-        var client = new LlmClient(new AppSettings { BaseUrl = "http://localhost:11434/v1", ModelName = "test-model" }, httpClient)
+        var client = new LlmClient(new AppSettings { BaseUrl = "http://mock-retry-429-503.local/v1", ModelName = "test-model" }, httpClient)
         {
             DelayAsync = (d, _) => { delays.Add(d); return Task.CompletedTask; }
         };
@@ -659,7 +659,7 @@ public class TranslationPipelineTests : IDisposable
         }));
 
         using var httpClient = new System.Net.Http.HttpClient(handler);
-        var client = new LlmClient(new AppSettings { BaseUrl = "http://localhost:11434/v1", ModelName = "test-model" }, httpClient);
+        var client = new LlmClient(new AppSettings { BaseUrl = "http://mock-retry-429-503.local/v1", ModelName = "test-model" }, httpClient);
 
         var ex = await Assert.ThrowsAsync<Exception>(async () =>
         {
@@ -681,7 +681,7 @@ public class TranslationPipelineTests : IDisposable
         }));
 
         using var httpClient = new System.Net.Http.HttpClient(handler);
-        var client = new LlmClient(new AppSettings { BaseUrl = "http://localhost:11434/v1", ModelName = "test-model" }, httpClient);
+        var client = new LlmClient(new AppSettings { BaseUrl = "http://mock-retry-429-503.local/v1", ModelName = "test-model" }, httpClient);
 
         var received = new List<string>();
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
@@ -705,7 +705,7 @@ public class TranslationPipelineTests : IDisposable
         }));
 
         using var httpClient = new System.Net.Http.HttpClient(handler);
-        var client = new LlmClient(new AppSettings { BaseUrl = "http://localhost:11434/v1", ModelName = "test-model" }, httpClient)
+        var client = new LlmClient(new AppSettings { BaseUrl = "http://mock-retry-429-503.local/v1", ModelName = "test-model" }, httpClient)
         {
             StreamReadTimeoutOverride = TimeSpan.FromMilliseconds(80)
         };
@@ -733,7 +733,7 @@ public class TranslationPipelineTests : IDisposable
         }));
 
         using var httpClient = new System.Net.Http.HttpClient(handler);
-        var client = new LlmClient(new AppSettings { BaseUrl = "http://localhost:11434/v1", ModelName = "test-model" }, httpClient);
+        var client = new LlmClient(new AppSettings { BaseUrl = "http://mock-retry-429-503.local/v1", ModelName = "test-model" }, httpClient);
 
         var sb = new System.Text.StringBuilder();
         await foreach (var delta in client.StreamChatAsync(new[] { new ChatMessage("user", "hi") }, 0.3f))

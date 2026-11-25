@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using NovelTranslator.Core.Llm;
@@ -47,6 +47,12 @@ public class GlossaryExtractor
 [คำแปล]
 {TranslatedText}";
 
+    private static readonly JsonDocumentOptions LenientJsonOptions = new()
+    {
+        AllowTrailingCommas = true,
+        CommentHandling = JsonCommentHandling.Skip
+    };
+
     private readonly ILlmClient _llmClient;
     private readonly AppSettings _settings;
 
@@ -62,19 +68,56 @@ public class GlossaryExtractor
             ? DefaultGlossaryPromptTemplate
             : customPrompt.Trim();
 
-        bool hasSource = template.Contains("{SourceText}", StringComparison.OrdinalIgnoreCase);
-        bool hasTrans = template.Contains("{TranslatedText}", StringComparison.OrdinalIgnoreCase);
+        // Single-pass token replacement prevents literal `{TranslatedText}` in sourceText from being substituted (#128)
+        bool hasSource = false;
+        bool hasTrans = false;
+        var sb = new StringBuilder(template.Length + sourceText.Length + translatedText.Length);
+        int pos = 0;
 
-        string prompt = template
-            .Replace("{SourceText}", sourceText, StringComparison.OrdinalIgnoreCase)
-            .Replace("{TranslatedText}", translatedText, StringComparison.OrdinalIgnoreCase);
+        while (pos < template.Length)
+        {
+            int srcIdx = template.IndexOf("{SourceText}", pos, StringComparison.OrdinalIgnoreCase);
+            int transIdx = template.IndexOf("{TranslatedText}", pos, StringComparison.OrdinalIgnoreCase);
+
+            int nextIdx;
+            int tokenLen;
+            string? replacement;
+
+            if (srcIdx >= 0 && (transIdx < 0 || srcIdx <= transIdx))
+            {
+                nextIdx = srcIdx;
+                tokenLen = "{SourceText}".Length;
+                replacement = sourceText;
+                hasSource = true;
+            }
+            else if (transIdx >= 0)
+            {
+                nextIdx = transIdx;
+                tokenLen = "{TranslatedText}".Length;
+                replacement = translatedText;
+                hasTrans = true;
+            }
+            else
+            {
+                sb.Append(template, pos, template.Length - pos);
+                break;
+            }
+
+            if (nextIdx > pos)
+            {
+                sb.Append(template, pos, nextIdx - pos);
+            }
+            sb.Append(replacement);
+            pos = nextIdx + tokenLen;
+        }
 
         if (!hasSource || !hasTrans)
         {
-            prompt = $"{prompt.TrimEnd()}\n\n[ต้นฉบับ]\n{sourceText}\n\n[คำแปล]\n{translatedText}";
+            string current = sb.ToString().TrimEnd();
+            return $"{current}\n\n[ต้นฉบับ]\n{sourceText}\n\n[คำแปล]\n{translatedText}";
         }
 
-        return prompt;
+        return sb.ToString();
     }
 
     /// <summary>
@@ -111,10 +154,23 @@ public class GlossaryExtractor
             ? null
             : _settings.GlossaryModelName.Trim();
 
-        var sb = new System.Text.StringBuilder();
-        await foreach (var delta in _llmClient.StreamChatAsync(messages, 0.1f, modelOverride, cancellationToken))
+        var sb = new StringBuilder();
+        try
         {
-            sb.Append(delta);
+            // Force ReasoningEffortMode.Off during JSON term extraction to avoid 10-30s thinking waste (#34)
+            await foreach (var delta in _llmClient.StreamChatAsync(
+                messages,
+                0.1f,
+                modelOverride,
+                ReasoningEffortMode.Off,
+                cancellationToken))
+            {
+                sb.Append(delta);
+            }
+        }
+        catch (InvalidOperationException ex) when (LlmClient.IsLengthTruncationException(ex) && sb.Length > 0)
+        {
+            // Recover any complete objects received before hitting max_tokens (#34)
         }
 
         string rawResponse = sb.ToString().Trim();
@@ -129,59 +185,60 @@ public class GlossaryExtractor
         // ตัด <think>...</think> ออกก่อนเผื่อ reasoning trace มีวงเล็บ [...]
         string cleanedText = OutputValidator.CleanPreamble(jsonText, stripThinkTags: true);
 
-        // ดึงเฉพาะส่วนที่เป็น JSON Array [...] แรกที่วงเล็บสมดุล (ป้องกันข้อความหมายเหตุ [...] ต่อท้าย)
-        string? jsonArray = ExtractFirstJsonArray(cleanedText);
-        if (jsonArray == null) return results;
-
-        try
+        using JsonDocument? parsedDoc = TryExtractFirstJsonArrayDocument(cleanedText)
+            ?? TryRecoverPartialObjectsDocument(cleanedText);
+        if (parsedDoc == null || parsedDoc.RootElement.ValueKind != JsonValueKind.Array)
         {
-            using var doc = JsonDocument.Parse(jsonArray);
-            if (doc.RootElement.ValueKind != JsonValueKind.Array) return results;
-
-            var seen = new HashSet<string>(existingLowerTerms, StringComparer.OrdinalIgnoreCase);
-
-            foreach (var element in doc.RootElement.EnumerateArray())
-            {
-                string source = element.TryGetProperty("source", out var s) ? s.GetString() ?? "" : "";
-                string target = element.TryGetProperty("target", out var t) ? t.GetString() ?? "" : "";
-                string catStr = element.TryGetProperty("category", out var c) ? c.GetString() ?? "" : "";
-                string notes = element.TryGetProperty("notes", out var n) ? n.GetString() ?? "" : "";
-
-                source = source.Trim();
-                target = target.Trim();
-
-                if (string.IsNullOrWhiteSpace(source) || string.IsNullOrWhiteSpace(target)) continue;
-                if (source.Length > 60 || target.Length > 80) continue;
-                if (source.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length > 5) continue;
-                if (source.EndsWith('.') || source.EndsWith('!') || source.EndsWith('?')) continue;
-
-                // กรองคำที่มีใน Glossary อยู่แล้วหรือซ้ำภายในชุดเดียวกันออก
-                if (!seen.Add(source.ToLowerInvariant())) continue;
-
-                var category = catStr.Equals("Person", StringComparison.OrdinalIgnoreCase) ? GlossaryCategory.Person
-                             : catStr.Equals("Location", StringComparison.OrdinalIgnoreCase) ? GlossaryCategory.Location
-                             : GlossaryCategory.Term;
-
-                results.Add(new ExtractedTerm
-                {
-                    SourceTerm = source,
-                    TargetTerm = target,
-                    Category = category,
-                    Notes = notes.Trim()
-                });
-            }
+            return results;
         }
-        catch
+
+        var seen = new HashSet<string>(existingLowerTerms, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var element in parsedDoc.RootElement.EnumerateArray())
         {
-            // ละเว้นกรณี parse ไม่ผ่าน
+            if (element.ValueKind != JsonValueKind.Object) continue;
+
+            string source = TryGetStringProperty(element, "source");
+            string target = TryGetStringProperty(element, "target");
+            string catStr = TryGetStringProperty(element, "category");
+            string notes = TryGetStringProperty(element, "notes");
+
+            source = source.Trim();
+            target = target.Trim();
+
+            if (string.IsNullOrWhiteSpace(source) || string.IsNullOrWhiteSpace(target)) continue;
+            if (source.Length > 60 || target.Length > 80) continue;
+            if (source.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length > 5) continue;
+            if (source.EndsWith('.') || source.EndsWith('!') || source.EndsWith('?') ||
+                source.EndsWith('。') || source.EndsWith('！') || source.EndsWith('？')) continue;
+
+            // กรองคำที่มีใน Glossary อยู่แล้วหรือซ้ำภายในชุดเดียวกันออก
+            if (!seen.Add(source.ToLowerInvariant())) continue;
+
+            var category = catStr.Equals("Person", StringComparison.OrdinalIgnoreCase) ? GlossaryCategory.Person
+                         : catStr.Equals("Location", StringComparison.OrdinalIgnoreCase) ? GlossaryCategory.Location
+                         : GlossaryCategory.Term;
+
+            results.Add(new ExtractedTerm
+            {
+                SourceTerm = source,
+                TargetTerm = target,
+                Category = category,
+                Notes = notes.Trim()
+            });
         }
 
         return results;
     }
 
-    private static string? ExtractFirstJsonArray(string text)
+    private static string TryGetStringProperty(JsonElement obj, string propName)
+        => obj.TryGetProperty(propName, out var prop) && prop.ValueKind == JsonValueKind.String
+            ? (prop.GetString() ?? string.Empty)
+            : string.Empty;
+
+    private static JsonDocument? TryExtractFirstJsonArrayDocument(string text)
     {
-        string? fallbackEmptyArray = null;
+        JsonDocument? fallbackEmptyDoc = null;
         int searchFrom = 0;
 
         while (searchFrom < text.Length)
@@ -220,31 +277,89 @@ public class GlossaryExtractor
 
             if (candidate != null)
             {
+                JsonDocument? doc = null;
                 try
                 {
-                    using var doc = JsonDocument.Parse(candidate);
+                    doc = JsonDocument.Parse(candidate, LenientJsonOptions);
                     if (doc.RootElement.ValueKind == JsonValueKind.Array)
                     {
                         if (doc.RootElement.GetArrayLength() == 0)
                         {
-                            fallbackEmptyArray ??= candidate;
+                            fallbackEmptyDoc ??= doc;
+                            doc = null;
                         }
                         else if (doc.RootElement.EnumerateArray().Any(e => e.ValueKind == JsonValueKind.Object))
                         {
-                            return candidate;
+                            fallbackEmptyDoc?.Dispose();
+                            var resultDoc = doc;
+                            doc = null;
+                            return resultDoc;
                         }
                     }
                 }
                 catch
                 {
-                    // ไม่ใช่ JSON Array ที่สมบูรณ์ (เช่น [หมายเหตุ]) ข้ามไปหา '[' ถัดไป
+                    // Not a valid JSON array (e.g. [หมายเหตุ]); continue scanning
+                }
+                finally
+                {
+                    doc?.Dispose();
                 }
             }
 
             searchFrom = start + 1;
         }
 
-        return fallbackEmptyArray;
+        return fallbackEmptyDoc;
+    }
+
+    private static JsonDocument? TryRecoverPartialObjectsDocument(string text)
+    {
+        int arrayStart = text.IndexOf('[');
+        if (arrayStart < 0) return null;
+
+        var completedObjects = new List<string>();
+        int depth = 0;
+        int objStart = -1;
+        bool inQuotes = false;
+        bool escape = false;
+
+        for (int i = arrayStart + 1; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (escape)
+            {
+                escape = false;
+                continue;
+            }
+            if (inQuotes)
+            {
+                if (c == '\\') escape = true;
+                else if (c == '"') inQuotes = false;
+                continue;
+            }
+
+            if (c == '"') inQuotes = true;
+            else if (c == '{')
+            {
+                if (depth++ == 0) objStart = i;
+            }
+            else if (c == '}' && depth > 0 && --depth == 0 && objStart >= 0)
+            {
+                completedObjects.Add(text.Substring(objStart, i - objStart + 1));
+                objStart = -1;
+            }
+        }
+
+        if (completedObjects.Count == 0) return null;
+        try
+        {
+            return JsonDocument.Parse($"[{string.Join(",", completedObjects)}]", LenientJsonOptions);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static (string Source, string Translated) TruncateTextBalanced(string sourceText, string translatedText, int maxWords)
@@ -254,7 +369,7 @@ public class GlossaryExtractor
             ? Math.Clamp((double)truncatedSource.Length / sourceText.Length, 0.0, 1.0)
             : 1.0;
 
-        int hardCap = Math.Max(250, maxWords * 35);
+        int hardCap = Math.Max(250, maxWords * 12);
         int maxTransChars = keepRatio < 0.999
             ? Math.Min((int)Math.Ceiling(translatedText.Length * keepRatio * 1.1), hardCap)
             : hardCap;
@@ -283,9 +398,82 @@ public class GlossaryExtractor
 
     private static string TruncateWords(string text, int maxWords)
     {
-        var words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        string byWhitespace = words.Length <= maxWords ? text : string.Join(" ", words.Take(maxWords));
+        if (string.IsNullOrEmpty(text) || maxWords <= 0) return string.Empty;
+
+        // Walk characters directly to preserve newlines while bounding CJK/SEA/Latin word budget (#33)
         int maxChars = Math.Max(250, maxWords * 12);
-        return byWhitespace.Length <= maxChars ? byWhitespace : TrimAtBoundary(byWhitespace, maxChars);
+        int limit = Math.Min(text.Length, maxChars);
+
+        int words = 0;
+        bool inToken = false;
+        int seaCharsInToken = 0;
+        int cutPos = -1;
+
+        for (int i = 0; i < limit; i++)
+        {
+            char c = text[i];
+            if (char.IsWhiteSpace(c))
+            {
+                if (inToken)
+                {
+                    if (seaCharsInToken > 10)
+                    {
+                        words += (seaCharsInToken + 4) / 5 - 1;
+                    }
+                    inToken = false;
+                    seaCharsInToken = 0;
+                    if (words >= maxWords)
+                    {
+                        cutPos = i;
+                        break;
+                    }
+                }
+            }
+            else if (Chunker.IsCjkChar(c))
+            {
+                if (inToken)
+                {
+                    if (seaCharsInToken > 10) words += (seaCharsInToken + 4) / 5 - 1;
+                    inToken = false;
+                    seaCharsInToken = 0;
+                }
+                words++;
+                if (words >= maxWords * 2)
+                {
+                    cutPos = i + 1;
+                    break;
+                }
+            }
+            else
+            {
+                if (!inToken)
+                {
+                    inToken = true;
+                    words++;
+                }
+                if (Chunker.IsSoutheastAsianSpacelessChar(c))
+                {
+                    seaCharsInToken++;
+                    int effectiveWords = words + (seaCharsInToken <= 10 ? 0 : (seaCharsInToken + 4) / 5 - 1);
+                    if (effectiveWords > maxWords)
+                    {
+                        cutPos = i;
+                        break;
+                    }
+                }
+                if (words > maxWords && seaCharsInToken == 0)
+                {
+                    cutPos = i;
+                    break;
+                }
+            }
+        }
+
+        if (cutPos >= 0)
+        {
+            return TrimAtBoundary(text, cutPos);
+        }
+
+        return text.Length <= maxChars ? text : TrimAtBoundary(text, maxChars);
     }
 }

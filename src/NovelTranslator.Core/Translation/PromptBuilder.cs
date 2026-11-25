@@ -16,9 +16,9 @@ public class PromptBuilder
 หลักการแปลนิยายคุณภาพสูง:
 1. แปลให้ครบถ้วนทุกประโยค ไม่ตัดทอน ไม่สรุป และไม่แต่งเนื้อหาเพิ่มเอง
 2. รักษาโครงสร้างย่อหน้าและบทสนทนาให้ตรงกับต้นฉบับ
-3. ภาษาไทยต้องลื่นไหลเป็นธรรมชาติแบบวรรณกรรม ไม่แปลตรงตัวทื่อๆ (Anti-Translationese):
-   - หลีกเลี่ยง Passive Voice แข็งๆ เช่น 'ถูกทำให้...' หรือ 'ได้รับการ...' ให้ปรับเป็นประโยคที่คนไทยพูดจริง
-   - ละประธานที่ซ้ำซ้อนในย่อหน้าเดียวกัน (ไม่จำเป็นต้องใส่ 'เขา' ทุกประโยคเหมือนภาษาอังกฤษ)
+3. ภาษาปลายทาง ({TargetLang}) ต้องลื่นไหลเป็นธรรมชาติแบบวรรณกรรม ไม่แปลตรงตัวทื่อๆ (Anti-Translationese):
+   - หลีกเลี่ยง Passive Voice แข็งๆ เช่น 'ถูกทำให้...' หรือ 'ได้รับการ...' ให้ปรับเป็นประโยคที่เจ้าของภาษาพูดจริง
+   - ละประธานที่ซ้ำซ้อนในย่อหน้าเดียวกัน (ไม่จำเป็นต้องใส่สรรพนามซ้ำทุกประโยคเหมือนต้นฉบับ)
    - ปรับสำนวนบทสนทนาให้มีชีวิตชีวาตามบุคลิกและอารมณ์ของตัวละคร
 4. รักษามุมมองการเล่า (Point of View - POV) ให้เคร่งครัดและต่อเนื่องตลอดทั้งเรื่อง:
    - หากเนื้อเรื่องเล่าแบบบุรุษที่ 1 (ตัวเอกเล่าเหตุการณ์ผ่านสายตา/ความคิดตัวเอง เช่น I walked...) ให้ใช้สรรพนามและน้ำเสียงของตัวเอกเสมอ ห้ามหลุดไปเล่าแบบบุคคลที่สาม
@@ -45,15 +45,15 @@ public class PromptBuilder
         return trimmed.Contains('\n')
             || trimmed.Contains("{SourceLang}", StringComparison.OrdinalIgnoreCase)
             || trimmed.Contains("{TargetLang}", StringComparison.OrdinalIgnoreCase)
-            || trimmed.Contains("{StyleNotes}", StringComparison.OrdinalIgnoreCase)
-            || trimmed.Length >= 100;
+            || trimmed.Contains("{StyleNotes}", StringComparison.OrdinalIgnoreCase);
     }
 
     public static string ApplyPromptTemplate(string template, Story story)
     {
+        string targetLang = string.IsNullOrWhiteSpace(story.TargetLang) ? "Thai" : story.TargetLang;
         string result = template
             .Replace("{SourceLang}", story.SourceLang ?? string.Empty, StringComparison.OrdinalIgnoreCase)
-            .Replace("{TargetLang}", story.TargetLang ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            .Replace("{TargetLang}", targetLang, StringComparison.OrdinalIgnoreCase);
 
         string styleText = string.IsNullOrWhiteSpace(story.StyleNotes)
             ? string.Empty
@@ -103,8 +103,8 @@ public class PromptBuilder
         };
     }
 
-    private static readonly Regex QuotedDialogueRegex = new(@"[""“][^""”]*[""”]|「[^」]*」|『[^』]*』", RegexOptions.Singleline | RegexOptions.Compiled);
-    private static readonly Regex FirstPersonPronounRegex = new(@"\b(I|me|my|mine|myself|I'm|I've|I'll|I'd)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex QuotedDialogueRegex = new(@"[""“][^""”\r\n]*[""”]|「[^」\r\n]*」|『[^』\r\n]*』", RegexOptions.Compiled);
+    private static readonly Regex FirstPersonPronounRegex = new(@"\b(I'm|I've|I'll|I'd|myself|mine|me|my|I)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex ThirdPersonPronounRegex = new(@"\b(he|him|his|she|her|hers|they|them|their)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex CjkFirstPersonRegex = new(@"我|私|俺|僕|わたし|ぼく|おれ|나는|내가|저는|제가|나의", RegexOptions.Compiled);
     private static readonly Regex CjkThirdPersonRegex = new(@"他|她|彼|彼女|그녀|그는|그가|그들", RegexOptions.Compiled);
@@ -116,11 +116,11 @@ public class PromptBuilder
     {
         if (string.IsNullOrWhiteSpace(text)) return string.Empty;
 
-        // ลบข้อความในเครื่องหมายคำพูดออกเพื่อไม่ให้สรรพนามในบทสนทนาหลอกตัวตรวจจับ
+        // ลบข้อความในเครื่องหมายคำพูด (เฉพาะภายในบรรทัดเดียวกันเพื่อไม่ให้ quote ที่ไม่ปิดกลืนทั้งตอน)
         string narrationOnly = QuotedDialogueRegex.Replace(text, " ");
 
-        int firstCount = FirstPersonPronounRegex.Matches(narrationOnly).Count + CjkFirstPersonRegex.Matches(narrationOnly).Count;
-        int thirdCount = ThirdPersonPronounRegex.Matches(narrationOnly).Count + CjkThirdPersonRegex.Matches(narrationOnly).Count;
+        int firstCount = FirstPersonPronounRegex.Count(narrationOnly) + CjkFirstPersonRegex.Count(narrationOnly);
+        int thirdCount = ThirdPersonPronounRegex.Count(narrationOnly) + CjkThirdPersonRegex.Count(narrationOnly);
 
         if (firstCount >= 3 && firstCount * 1.5 >= thirdCount)
         {
@@ -143,7 +143,8 @@ public class PromptBuilder
         string? retryHint = null,
         string? customSystemPrompt = null,
         string? nextSourceContext = null,
-        PovDetectionMode povMode = PovDetectionMode.Auto)
+        PovDetectionMode povMode = PovDetectionMode.Auto,
+        string? precomputedPovHint = null)
     {
         var messages = new List<ChatMessage>
         {
@@ -151,7 +152,7 @@ public class PromptBuilder
         };
 
         var userSb = new StringBuilder();
-        AppendGlossaryAndPov(userSb, chunkText, matchedGlossary, povMode);
+        AppendPovAndGlossary(userSb, chunkText, matchedGlossary, povMode, precomputedPovHint);
 
         // 3. บริบทย่อหน้าก่อนหน้า (ถ้ามี)
         if (!string.IsNullOrWhiteSpace(previousSourceContext))
@@ -175,17 +176,17 @@ public class PromptBuilder
             userSb.AppendLine();
         }
 
-        // 5. ข้อความเตือนแก้ไขถ้าเป็นการลองแปลใหม่ (Retry Hint)
-        if (!string.IsNullOrWhiteSpace(retryHint))
-        {
-            userSb.AppendLine("### ข้อผิดพลาดจากการแปลรอบก่อนที่ต้องแก้ไข:");
-            userSb.AppendLine(retryHint.Trim());
-            userSb.AppendLine();
-        }
-
-        // 6. เนื้อหาที่ต้องแปล
+        // 5. เนื้อหาที่ต้องแปล (มาก่อน retryHint เพื่อให้ KV-Cache ของ prefix คงอยู่ตอน Retry)
         userSb.AppendLine("### ข้อความที่ต้องแปล:");
         userSb.AppendLine(chunkText.Trim());
+
+        // 6. ข้อความเตือนแก้ไขถ้าเป็นการลองแปลใหม่ (วางท้ายสุดหลัง chunkText)
+        if (!string.IsNullOrWhiteSpace(retryHint))
+        {
+            userSb.AppendLine();
+            userSb.AppendLine("### ข้อผิดพลาดจากการแปลรอบก่อนที่ต้องแก้ไข:");
+            userSb.AppendLine(retryHint.Trim());
+        }
 
         messages.Add(new ChatMessage { Role = "user", Content = userSb.ToString() });
         return messages;
@@ -198,7 +199,8 @@ public class PromptBuilder
         IEnumerable<GlossaryEntry> matchedGlossary,
         string? previousTranslationContext = null,
         string? customSystemPrompt = null,
-        PovDetectionMode povMode = PovDetectionMode.Auto)
+        PovDetectionMode povMode = PovDetectionMode.Auto,
+        string? precomputedPovHint = null)
     {
         var messages = new List<ChatMessage>
         {
@@ -206,7 +208,7 @@ public class PromptBuilder
         };
 
         var userSb = new StringBuilder();
-        AppendGlossaryAndPov(userSb, chunkText, matchedGlossary, povMode);
+        AppendPovAndGlossary(userSb, chunkText, matchedGlossary, povMode, precomputedPovHint);
 
         if (!string.IsNullOrWhiteSpace(previousTranslationContext))
         {
@@ -226,14 +228,24 @@ public class PromptBuilder
         return messages;
     }
 
-    private static void AppendGlossaryAndPov(
+    private static void AppendPovAndGlossary(
         StringBuilder userSb,
         string chunkText,
         IEnumerable<GlossaryEntry> matchedGlossary,
-        PovDetectionMode povMode = PovDetectionMode.Auto)
+        PovDetectionMode povMode,
+        string? precomputedPovHint)
     {
-        // 1. Glossary ที่เกี่ยวข้อง
-        var glossaryList = matchedGlossary.ToList();
+        // 1. POV Hint ก่อน Glossary เพื่อความคงที่ของ prefix ใน KV-Cache (#28)
+        string povHint = precomputedPovHint ?? ResolvePovHint(chunkText, povMode);
+        if (!string.IsNullOrWhiteSpace(povHint))
+        {
+            userSb.AppendLine("### คำแนะนำมุมมองการเล่าเรื่อง (POV):");
+            userSb.AppendLine($"- {povHint}");
+            userSb.AppendLine();
+        }
+
+        // 2. Glossary ที่เกี่ยวข้อง
+        var glossaryList = matchedGlossary as IReadOnlyList<GlossaryEntry> ?? matchedGlossary.ToList();
         if (glossaryList.Count > 0)
         {
             userSb.AppendLine("### Glossary (บังคับใช้ตามนี้):");
@@ -242,15 +254,6 @@ public class PromptBuilder
                 string note = string.IsNullOrWhiteSpace(g.Notes) ? "" : $" ({g.Notes})";
                 userSb.AppendLine($"- {g.SourceTerm} => {g.TargetTerm}{note}");
             }
-            userSb.AppendLine();
-        }
-
-        // 2. คำแนะนำมุมมองการเล่าเรื่อง (POV Hint)
-        string povHint = ResolvePovHint(chunkText, povMode);
-        if (!string.IsNullOrWhiteSpace(povHint))
-        {
-            userSb.AppendLine("### คำแนะนำมุมมองการเล่าเรื่อง (POV):");
-            userSb.AppendLine($"- {povHint}");
             userSb.AppendLine();
         }
     }

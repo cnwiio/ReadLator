@@ -1,0 +1,22 @@
+﻿{
+    "Version":  "v7.22",
+    "TotalTests":  14,
+    "PassedTests":  0,
+    "FailedTests":  14,
+    "Outcomes":  {
+                     "NovelTranslator.Tests.Wave5AiAndQualityTests.Wave5_08_PromptBuilder_KvCacheOrderStrictFullTemplateAndSafePovRegex":  "Failed",
+                     "NovelTranslator.Tests.Wave5AiAndQualityTests.Wave5_14_Pipeline_BestRetryCandidateParagraphAutoSplitAndSafeFinally":  "Failed",
+                     "NovelTranslator.Tests.Wave5AiAndQualityTests.Wave5_05_Chunker_CountsThaiWordsSplitsCjkQuotesSpeakerTagsAndBlankSpaces":  "Failed",
+                     "NovelTranslator.Tests.Wave5AiAndQualityTests.Wave5_12_Pipeline_SingleNewlineContextCapAndSmartCjkSplit":  "Failed",
+                     "NovelTranslator.Tests.Wave5AiAndQualityTests.Wave5_09_OutputValidator_LinearRepetitionLoopMultiLangAndCjkLengthCeiling":  "Failed",
+                     "NovelTranslator.Tests.Wave5AiAndQualityTests.Wave5_01_LlmClient_Handles422CachesCapabilitiesAndSetsIdentityEncoding":  "Failed",
+                     "NovelTranslator.Tests.Wave5AiAndQualityTests.Wave5_07_GlossaryExtractor_PreservesNewlinesForcesOffReasoningAndRecoversLenientJson":  "Failed",
+                     "NovelTranslator.Tests.Wave5AiAndQualityTests.Wave5_04_LlmClient_PerCallReasoningCallbackIsolatesParallelWorkers":  "Failed",
+                     "NovelTranslator.Tests.Wave5AiAndQualityTests.Wave5_10_OutputValidator_SurgicalCleanPreambleAndSafeTrailingNotes":  "Failed",
+                     "NovelTranslator.Tests.Wave5AiAndQualityTests.Wave5_13_Pipeline_WordByWordThrottleSuffixPreservationAndAutoSplitVisibility":  "Failed",
+                     "NovelTranslator.Tests.Wave5AiAndQualityTests.Wave5_02_LlmClient_EnforcesBodyTimeoutAndHandlesMaxTokensAndContentFilter":  "Failed",
+                     "NovelTranslator.Tests.Wave5AiAndQualityTests.Wave5_11_Pipeline_TwoPassPolishAutoSplitAndGapContext":  "Failed",
+                     "NovelTranslator.Tests.Wave5AiAndQualityTests.Wave5_06_GlossaryService_FastMatcherPluralsAccentsPunctuationAndRfc4180Csv":  "Failed",
+                     "NovelTranslator.Tests.Wave5AiAndQualityTests.Wave5_03_LlmClient_PreservesParallelRateLimitCooldownAndRetriesHeaderTimeout":  "Failed"
+                 }
+}

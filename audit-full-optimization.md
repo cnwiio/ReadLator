@@ -1,7 +1,7 @@
 # ReadLator Full-Codebase Audit & Optimization Masterplan (v7.18)
 
 > **ขอบเขตการตรวจสอบ:** วิเคราะห์เชิงลึกแบบอ่านโค้ดจริงทุกไฟล์ (43 ไฟล์หลักใน `NovelTranslator.Core` และ `NovelTranslator.App`) ณ เวอร์ชัน **v7.18** (`a184586`) หลังแก้ชุด AI/Translation audit (v7.14–v7.17) และ TTFT + Reasoning Split (v7.18) ครบแล้ว
-> **ความคืบหน้าล่าสุด:** **Wave 1 (v7.19)** แก้ไขครบ **15 / 15 รายการ** (`0/15` → `15/15`, [wave1-test-report.md](file:///d:/Work/Other/ReadLator/wave1-test-report.md)) · **Wave 2 (v7.20)** แก้ไขครบ **6 / 6 รายการ** (`1/18` → `18/18`, [wave2-test-report.md](file:///d:/Work/Other/ReadLator/wave2-test-report.md)) · **Wave 3 (v7.21)** แก้ไขครบ **12 / 12 รายการ** (`0/10` → `10/10`, [wave3-test-report.md](file:///d:/Work/Other/ReadLator/wave3-test-report.md)) · **Wave 4 (v7.22)** แก้ไขครบ **42 / 42 รายการ** (`0/16` → `16/16`, [wave4-test-report.md](file:///d:/Work/Other/ReadLator/wave4-test-report.md))
+> **ความคืบหน้าล่าสุด:** **Wave 1 (v7.19)** แก้ไขครบ **15 / 15 รายการ** (`0/15` → `15/15`, [wave1-test-report.md](file:///d:/Work/Other/ReadLator/wave1-test-report.md)) · **Wave 2 (v7.20)** แก้ไขครบ **6 / 6 รายการ** (`1/18` → `18/18`, [wave2-test-report.md](file:///d:/Work/Other/ReadLator/wave2-test-report.md)) · **Wave 3 (v7.21)** แก้ไขครบ **12 / 12 รายการ** (`0/10` → `10/10`, [wave3-test-report.md](file:///d:/Work/Other/ReadLator/wave3-test-report.md)) · **Wave 4 (v7.22)** แก้ไขครบ **42 / 42 รายการ** (`0/16` → `16/16`, [wave4-test-report.md](file:///d:/Work/Other/ReadLator/wave4-test-report.md)) · **Wave 5 (v7.23)** แก้ไขครบ **38 / 38 รายการ** (`0/14` → `14/14`, [wave5-test-report.md](file:///d:/Work/Other/ReadLator/wave5-test-report.md))
 > **เป้าหมาย:** รวบรวม **ทุกช่องโหว่ด้านความปลอดภัย, บั๊กข้อมูลสูญหาย/ไฟล์พัง, Race Condition/Crash, คอขวดความเร็ว/แรม/TTFT, ความเสถียรเมื่อรองรับนิยายขนาดใหญ่ (500–2,000 ตอน / 1,000+ Glossary), และจุดปรับจูน UI** แบบครบจบในไฟล์เดียวสำหรับหยิบไปแก้เป็น Wave ได้ทันที
 
 ---
@@ -38,25 +38,25 @@
 | **14** | ✅ Fixed (v7.22) | UI Virtualization | Paragraph Mode ใช้ `ScrollViewer` ครอบ `ItemsControl` สร้าง TextBox นับร้อยพร้อมกัน | `MainWindow.axaml` |
 | **15** | ✅ Fixed (v7.22) | UI Perf / OOM | `SearchReplaceViewModel.PreviewMatchesAsync` สแกนทั้งเรื่องบน UI Thread ไร้เพดาน + Add ทีละตัว | `SearchReplaceViewModel.cs`, `SearchReplaceWindow.axaml` |
 | **16** | ✅ Fixed (v7.19) | Concurrency / Crash | `CancellationTokenSource` Dispose ชนกัน (`ObjectDisposedException`) ใน Scan & Stop | `MainViewModel.cs` |
-| **17** | 🟠 High | AI Reliability | Pass-2 Polish ชน `finish_reason: length` กับ Chunk ที่ถูก Auto-Split ใน Pass 1 | `TranslationPipeline.cs` |
-| **18** | 🟠 High | AI Reliability / TTFT | Default `ReasoningEffort=Off` ส่ง uncached `"reasoning_effort":"none"` ทุก Chunk & พังบน HTTP 422 | `LlmClient.cs`, `AppSettings.cs` |
-| **19** | 🟠 High | AI Reliability | ขาด Timeout ตอนอ่าน Body ของ Non-Streaming JSON และ Error Response (ค้างถาวร) | `LlmClient.cs` |
-| **20** | 🟠 High | TTFT & Tokens | Chunk แบบ `\n` เดี่ยวส่ง Context ยาว 4 เท่า (`GetLastParagraphs`/`GetFirstParagraphs`) | `TranslationPipeline.cs` |
-| **21** | 🟠 High | Perf / Scalability | `GlossaryService.FindMatchingEntries` O(G×N) + Double-Scan + Re-Scan ซ้ำใน Pass 2 | `GlossaryService.cs`, `TranslationPipeline.cs` |
-| **22** | 🟠 High | Perf / Quality | `OutputValidator.RepetitionLoopRegex` Backtracking ช้าและพลาดประโยคซ้ำยาว > 80 ตัว | `OutputValidator.cs` |
-| **23** | 🟠 High | Perf / Memory | `LlmClient.StreamChatAsync` สร้าง Linked CTS + Timer + `JsonDocument.Parse(string)` ทุกบรรทัด SSE | `LlmClient.cs` |
-| **24** | 🟠 High | Memory / UI Quality | `WordByWord` Allocates 85KB+ LOH strings ทุก `\n` + เนื้อหาครึ่งล่างหายกระพริบใน Pass 2 | `TranslationPipeline.cs` |
-| **25** | 🟠 High | AI Concurrency | `HostRateLimitUntilUtc` ถูกลบ Cooldown ทิ้งเมื่อ Worker อื่นได้ HTTP 200 ระหว่าง Parallel | `LlmClient.cs` |
-| **26** | 🟠 High | AI Concurrency | Shared mutable `LlmClient.OnReasoningProgress` เสี่ยง Callback ชนกัน | `LlmClient.cs`, `TranslationPipeline.cs` |
-| **27** | 🟠 High | Quality / Reliability | `Chunker.EstimateWordCount` & Streaming `wordCount` นับภาษาไทย/ลาว/เขมร/พม่าต่ำกว่าจริงมาก | `Chunker.cs`, `TranslationPipeline.cs` |
-| **28** | 🟠 High | TTFT & Tokens | `retryHint` อยู่หน้า `chunkText` พัง KV-Cache ตอน Retry และวาง Glossary ก่อน POV | `PromptBuilder.cs` |
-| **29** | 🟠 High | TTFT & Streaming | `DecompressionMethods.All` บน SSE ทำให้ Proxy บัฟเฟอร์คำแปลจนกระตุก | `LlmClient.cs` |
-| **30** | 🟠 High | Quality / Multi-Lang | `OutputValidator.Validate` Hardcode ภาษาไทยและไม่รู้จักชื่อภาษาที่เป็นภาษาไทย (`อังกฤษ`, `ญี่ปุ่น`) | `OutputValidator.cs` |
-| **31** | 🟠 High | Quality / Tokens | เพดานความยาว `sourceLen * 4.5` ทำให้ CJK → ไทย โดน Retry เท็จบ่อย | `OutputValidator.cs` |
-| **32** | 🟠 High | Data Loss / Quality | `CleanPreamble` ลบทั้งย่อหน้าแรกเมื่อเกริ่นบรรทัดเดียว และลบ `"Note:"`/`"หมายเหตุ:"` ท้ายนิยาย | `OutputValidator.cs` |
-| **33** | 🟠 High | Tokens / Quality | `GlossaryExtractor.TruncateWords` ทำลาย `\n` และส่งได้ถึง 35k+ Tokens สำหรับ CJK/ไทย | `GlossaryExtractor.cs` |
-| **34** | 🟠 High | TTFT / Reliability | `GlossaryExtractor.ExtractNewTermsAsync` สืบทอด `ReasoningEffort` และพังบน `length` | `GlossaryExtractor.cs` |
-| **35** | 🟠 High | Reliability / Quality | `GlossaryExtractor.ParseAndFilterResults` ทิ้งทั้ง Array เมื่อเจอ Item เพี้ยน 1 ตัว & พลาด Trailing Comma | `GlossaryExtractor.cs` |
+| **17** | ✅ Fixed (v7.23) | AI Reliability | Pass-2 Polish ชน `finish_reason: length` กับ Chunk ที่ถูก Auto-Split ใน Pass 1 | `TranslationPipeline.cs` |
+| **18** | ✅ Fixed (v7.23) | AI Reliability / TTFT | Default `ReasoningEffort=Off` ส่ง uncached `"reasoning_effort":"none"` ทุก Chunk & พังบน HTTP 422 | `LlmClient.cs`, `AppSettings.cs` |
+| **19** | ✅ Fixed (v7.23) | AI Reliability | ขาด Timeout ตอนอ่าน Body ของ Non-Streaming JSON และ Error Response (ค้างถาวร) | `LlmClient.cs` |
+| **20** | ✅ Fixed (v7.23) | TTFT & Tokens | Chunk แบบ `\n` เดี่ยวส่ง Context ยาว 4 เท่า (`GetLastParagraphs`/`GetFirstParagraphs`) | `TranslationPipeline.cs` |
+| **21** | ✅ Fixed (v7.23) | Perf / Scalability | `GlossaryService.FindMatchingEntries` O(G×N) + Double-Scan + Re-Scan ซ้ำใน Pass 2 | `GlossaryService.cs`, `TranslationPipeline.cs` |
+| **22** | ✅ Fixed (v7.23) | Perf / Quality | `OutputValidator.RepetitionLoopRegex` Backtracking ช้าและพลาดประโยคซ้ำยาว > 80 ตัว | `OutputValidator.cs` |
+| **23** | ✅ Fixed (v7.23) | Perf / Memory | `LlmClient.StreamChatAsync` สร้าง Linked CTS + Timer + `JsonDocument.Parse(string)` ทุกบรรทัด SSE | `LlmClient.cs` |
+| **24** | ✅ Fixed (v7.23) | Memory / UI Quality | `WordByWord` Allocates 85KB+ LOH strings ทุก `\n` + เนื้อหาครึ่งล่างหายกระพริบใน Pass 2 | `TranslationPipeline.cs` |
+| **25** | ✅ Fixed (v7.23) | AI Concurrency | `HostRateLimitUntilUtc` ถูกลบ Cooldown ทิ้งเมื่อ Worker อื่นได้ HTTP 200 ระหว่าง Parallel | `LlmClient.cs` |
+| **26** | ✅ Fixed (v7.23) | AI Concurrency | Shared mutable `LlmClient.OnReasoningProgress` เสี่ยง Callback ชนกัน | `LlmClient.cs`, `TranslationPipeline.cs` |
+| **27** | ✅ Fixed (v7.23) | Quality / Reliability | `Chunker.EstimateWordCount` & Streaming `wordCount` นับภาษาไทย/ลาว/เขมร/พม่าต่ำกว่าจริงมาก | `Chunker.cs`, `TranslationPipeline.cs` |
+| **28** | ✅ Fixed (v7.23) | TTFT & Tokens | `retryHint` อยู่หน้า `chunkText` พัง KV-Cache ตอน Retry และวาง Glossary ก่อน POV | `PromptBuilder.cs` |
+| **29** | ✅ Fixed (v7.23) | TTFT & Streaming | `DecompressionMethods.All` บน SSE ทำให้ Proxy บัฟเฟอร์คำแปลจนกระตุก | `LlmClient.cs` |
+| **30** | ✅ Fixed (v7.23) | Quality / Multi-Lang | `OutputValidator.Validate` Hardcode ภาษาไทยและไม่รู้จักชื่อภาษาที่เป็นภาษาไทย (`อังกฤษ`, `ญี่ปุ่น`) | `OutputValidator.cs` |
+| **31** | ✅ Fixed (v7.23) | Quality / Tokens | เพดานความยาว `sourceLen * 4.5` ทำให้ CJK → ไทย โดน Retry เท็จบ่อย | `OutputValidator.cs` |
+| **32** | ✅ Fixed (v7.23) | Data Loss / Quality | `CleanPreamble` ลบทั้งย่อหน้าแรกเมื่อเกริ่นบรรทัดเดียว และลบ `"Note:"`/`"หมายเหตุ:"` ท้ายนิยาย | `OutputValidator.cs` |
+| **33** | ✅ Fixed (v7.23) | Tokens / Quality | `GlossaryExtractor.TruncateWords` ทำลาย `\n` และส่งได้ถึง 35k+ Tokens สำหรับ CJK/ไทย | `GlossaryExtractor.cs` |
+| **34** | ✅ Fixed (v7.23) | TTFT / Reliability | `GlossaryExtractor.ExtractNewTermsAsync` สืบทอด `ReasoningEffort` และพังบน `length` | `GlossaryExtractor.cs` |
+| **35** | ✅ Fixed (v7.23) | Reliability / Quality | `GlossaryExtractor.ParseAndFilterResults` ทิ้งทั้ง Array เมื่อเจอ Item เพี้ยน 1 ตัว & พลาด Trailing Comma | `GlossaryExtractor.cs` |
 | **36** | ✅ Fixed (v7.21) | Perf / Memory | `GetChaptersByStoryAsync` โหลดข้อความเต็มทั้ง 500–2,000 ตอนพร้อมกัน (160–350 MB RAM) | `NovelRepository.cs`, `DomainModels.cs` |
 | **37** | ✅ Fixed (v7.21) | Perf / Reliability | `SearchFtsAsync` ตกไปใช้ Full-Table `LIKE` แทบทุกครั้ง + Bug quotes/`%`/`_`/case snippet | `NovelRepository.cs` |
 | **38** | ✅ Fixed (v7.21) | Performance | `PRAGMA synchronous = NORMAL` หลุดหายทุก Connection เพราะตั้งแค่ตอน `Initialize` | `NovelDatabase.cs` |
@@ -96,20 +96,20 @@
 | **72** | ✅ Fixed (v7.22) | UI Perf | Parse HTML (AngleSharp + SmartReader) แบบ Sync บน UI Thread ใน `BrowserImportWindow` | `BrowserImportWindow.axaml.cs` |
 | **73** | ✅ Fixed (v7.22) | UI Perf | `SettingsWindow` สร้าง Visual Tree ทั้ง 4 หมวดพร้อมกันทันทีที่เปิดหน้าต่าง (TextBox/Combo/Slider นับสิบ) | `SettingsWindow.axaml` |
 | **74** | ✅ Fixed (v7.22) | UI Bug | Drag-and-Drop จัดเรียงตอนขาด Pointer Capture & Edge Auto-Scroll + Leftover Local `Cursor` | `MainWindow.axaml.cs` |
-| **75** | 🟡 Medium | Quality | `RunTwoPassPolishAsync` ส่งบริบทผิดชิ้นเมื่อข้าม Chunk กลางตอนที่เสร็จแล้ว | `TranslationPipeline.cs` |
-| **76** | 🟡 Medium | Quality / Reliability | Retry รอบสุดท้ายที่ได้ค่าว่างหรือวนลูป เขียนทับคำแปลรอบก่อนหน้าที่มีข้อความใช้ได้ | `TranslationPipeline.cs` |
-| **77** | 🟡 Medium | Reliability | `RetranslateParagraphAsync` ไม่มี Auto-Split fallback เมื่อชน `finish_reason: length` | `TranslationPipeline.cs` |
-| **78** | 🟡 Medium | Reliability | Header-Wait Timeout ไม่มี Retry + `ConnectFastAsync` พัง Fast-Fail บน IPv4/IPv6 + ขาด Retry Jitter | `LlmClient.cs` |
-| **79** | 🟡 Medium | Quality / Reliability | เงียบหายเมื่อเจอ `finish_reason: "content_filter"` หรือ `"max_tokens"` | `LlmClient.cs` |
-| **80** | 🟡 Medium | Quality | `Chunker` ตัดบทพูด CJK `「」`/`『』`, ตัดกลาง `！？`, แยก `...` + speaker tag & ขาด Hard-Split | `Chunker.cs` |
-| **81** | 🟡 Medium | Quality | บรรทัดว่างที่มี space/tab (`\n \n`) ทำโครงสร้างย่อหน้าพังทั้ง Chunker/Validator/Pipeline | `Chunker.cs`, `OutputValidator.cs`, `TranslationPipeline.cs` |
-| **82** | 🟡 Medium | Quality | `GlossaryService` พลาดรูปพหูพจน์อังกฤษ, ภาษาละตินมี Accent/จุด และปล่อยคำศัพท์ซ้ำ | `GlossaryService.cs` |
-| **83** | 🟡 Medium | Quality / Reliability | `GlossaryService.ParseCsvRecords` พังเมื่อเจอ `"` กลางคำ (เช่น `12"`) & นำเข้า `TargetTerm` ว่าง | `GlossaryService.cs` |
-| **84** | 🟡 Medium | Quality | `IsFullPromptTemplate` เช็กแค่ความยาว `>= 100` ตัว ลบกฎหลักทิ้ง + Hardcode `"ภาษาไทย"` | `PromptBuilder.cs` |
-| **85** | 🟡 Medium | Quality / Perf | `DetectPovHint` Regex ข้ามย่อหน้า, มี Branch ตาย (`I` ก่อน `I'm`) & Re-Match ทุกครั้ง | `PromptBuilder.cs` |
-| **86** | 🟡 Medium | Quality | `OutputValidator` ตัด Glossary สั้นแบบ Substring บังอังกฤษตกหล่น + ข้ามประโยคสั้น ≤ 40 ตัว | `OutputValidator.cs` |
-| **87** | 🟡 Medium | Quality / Reliability | `TrySplitInHalf` แทรกช่องว่างใส่ข้อความ CJK และแบ่งไม่ได้ถ้าเป็นข้อความ CJK/ไทยไร้จุด | `TranslationPipeline.cs` |
-| **88** | 🟡 Medium | Reliability / Perf | `finally` ใน Pipeline ทับ Error จริงถ้า `pendingSaveTask` พัง + Query ตอนก่อนหน้าเกินจำเป็น | `TranslationPipeline.cs` |
+| **75** | ✅ Fixed (v7.23) | Quality | `RunTwoPassPolishAsync` ส่งบริบทผิดชิ้นเมื่อข้าม Chunk กลางตอนที่เสร็จแล้ว | `TranslationPipeline.cs` |
+| **76** | ✅ Fixed (v7.23) | Quality / Reliability | Retry รอบสุดท้ายที่ได้ค่าว่างหรือวนลูป เขียนทับคำแปลรอบก่อนหน้าที่มีข้อความใช้ได้ | `TranslationPipeline.cs` |
+| **77** | ✅ Fixed (v7.23) | Reliability | `RetranslateParagraphAsync` ไม่มี Auto-Split fallback เมื่อชน `finish_reason: length` | `TranslationPipeline.cs` |
+| **78** | ✅ Fixed (v7.23) | Reliability | Header-Wait Timeout ไม่มี Retry + `ConnectFastAsync` พัง Fast-Fail บน IPv4/IPv6 + ขาด Retry Jitter | `LlmClient.cs` |
+| **79** | ✅ Fixed (v7.23) | Quality / Reliability | เงียบหายเมื่อเจอ `finish_reason: "content_filter"` หรือ `"max_tokens"` | `LlmClient.cs` |
+| **80** | ✅ Fixed (v7.23) | Quality | `Chunker` ตัดบทพูด CJK `「」`/`『』`, ตัดกลาง `！？`, แยก `...` + speaker tag & ขาด Hard-Split | `Chunker.cs` |
+| **81** | ✅ Fixed (v7.23) | Quality | บรรทัดว่างที่มี space/tab (`\n \n`) ทำโครงสร้างย่อหน้าพังทั้ง Chunker/Validator/Pipeline | `Chunker.cs`, `OutputValidator.cs`, `TranslationPipeline.cs` |
+| **82** | ✅ Fixed (v7.23) | Quality | `GlossaryService` พลาดรูปพหูพจน์อังกฤษ, ภาษาละตินมี Accent/จุด และปล่อยคำศัพท์ซ้ำ | `GlossaryService.cs` |
+| **83** | ✅ Fixed (v7.23) | Quality / Reliability | `GlossaryService.ParseCsvRecords` พังเมื่อเจอ `"` กลางคำ (เช่น `12"`) & นำเข้า `TargetTerm` ว่าง | `GlossaryService.cs` |
+| **84** | ✅ Fixed (v7.23) | Quality | `IsFullPromptTemplate` เช็กแค่ความยาว `>= 100` ตัว ลบกฎหลักทิ้ง + Hardcode `"ภาษาไทย"` | `PromptBuilder.cs` |
+| **85** | ✅ Fixed (v7.23) | Quality / Perf | `DetectPovHint` Regex ข้ามย่อหน้า, มี Branch ตาย (`I` ก่อน `I'm`) & Re-Match ทุกครั้ง | `PromptBuilder.cs` |
+| **86** | ✅ Fixed (v7.23) | Quality | `OutputValidator` ตัด Glossary สั้นแบบ Substring บังอังกฤษตกหล่น + ข้ามประโยคสั้น ≤ 40 ตัว | `OutputValidator.cs` |
+| **87** | ✅ Fixed (v7.23) | Quality / Reliability | `TrySplitInHalf` แทรกช่องว่างใส่ข้อความ CJK และแบ่งไม่ได้ถ้าเป็นข้อความ CJK/ไทยไร้จุด | `TranslationPipeline.cs` |
+| **88** | ✅ Fixed (v7.23) | Reliability / Perf | `finally` ใน Pipeline ทับ Error จริงถ้า `pendingSaveTask` พัง + Query ตอนก่อนหน้าเกินจำเป็น | `TranslationPipeline.cs` |
 | **89** | ✅ Fixed (v7.21) | Resource Leak | `NovelDatabase.BackupTo` เปิด Pooling ค้าง ล็อกไฟล์ Backup จนกว่าจะปิดโปรแกรม | `NovelDatabase.cs` |
 | **90** | ✅ Fixed (v7.20) | Security / Reliability | ต่อ Connection String แบบ String Interpolation พังถ้า Path มีเครื่องหมาย `;` | `NovelDatabase.cs` |
 | **91** | ✅ Fixed (v7.21) | Perf / UI Freeze | `CreateConnection` & SQLite Sync-over-Async บล็อก UI Thread สูงสุด 5 วิเมื่อเกิด Lock | `NovelDatabase.cs`, `NovelRepository.cs` |
@@ -146,11 +146,11 @@
 | **122** | ✅ Fixed (v7.22) | Crash / Leak | ใช้ `IStorageFile.Path.LocalPath` แทน `TryGetLocalPath()` และไม่ `Dispose` ไฟล์ Picker Handle | `MainWindow.axaml.cs`, `GlossaryWindow.axaml.cs` |
 | **123** | ✅ Fixed (v7.22) | UI Bug | เรียก `BeginMoveDrag(e)` บนหัว Dialog 4 หน้าต่างโดยไม่เช็ก `IsLeftButtonPressed` | `MainWindow.axaml.cs`, `SettingsWindow.axaml.cs`, ฯลฯ |
 | **124** | ✅ Fixed (v7.22) | Validation / Crash | `FirstRunWindow` ขาดตรวจรูปแบบ URL, `_settings.Save()` ไร้ `try/catch` & กด Esc/Enter ไม่ได้ | `FirstRunWindow.axaml.cs` |
-| **125** | 🟢 Low | Memory / Perf | `LlmClient` Re-Serialize JSON ซ้ำใน Retry และถือ `currentJson` ก้อนใหญ่ไว้ตลอด Stream | `LlmClient.cs` |
-| **126** | 🟢 Low | Reliability | `BuildEndpointUrl` ทำ URL ที่มี Query String (เช่น Azure OpenAI) พัง & `PrewarmConnectionAsync` ไม่ใส่ Auth Header | `LlmClient.cs` |
-| **127** | 🟢 Low | Perf / Memory | `CleanPreamble` รัน Regex `<think>` แม้ไม่มี `<`, Split Prefix ซ้ำ & Normalize `\r\n` 2 รอบ | `OutputValidator.cs` |
-| **128** | 🟢 Low | Quality / Perf | `GlossaryExtractor`: แทนที่ placeholder 2 รอบชนกัน, Parse JSON ซ้ำ 2 รอบ & `using` ส่วนเกิน | `GlossaryExtractor.cs`, `GlossaryService.cs` |
-| **129** | 🟢 Low | Perf / Quality | Streaming `WordByWord` ตอน Auto-Split ซ่อนครึ่งแรกระหว่างแปลครึ่งหลัง + ต่อ `\n\n` เกินตอนคิด | `TranslationPipeline.cs` |
+| **125** | ✅ Fixed (v7.23) | Memory / Perf | `LlmClient` Re-Serialize JSON ซ้ำใน Retry และถือ `currentJson` ก้อนใหญ่ไว้ตลอด Stream | `LlmClient.cs` |
+| **126** | ✅ Fixed (v7.23) | Reliability | `BuildEndpointUrl` ทำ URL ที่มี Query String (เช่น Azure OpenAI) พัง & `PrewarmConnectionAsync` ไม่ใส่ Auth Header | `LlmClient.cs` |
+| **127** | ✅ Fixed (v7.23) | Perf / Memory | `CleanPreamble` รัน Regex `<think>` แม้ไม่มี `<`, Split Prefix ซ้ำ & Normalize `\r\n` 2 รอบ | `OutputValidator.cs` |
+| **128** | ✅ Fixed (v7.23) | Quality / Perf | `GlossaryExtractor`: แทนที่ placeholder 2 รอบชนกัน, Parse JSON ซ้ำ 2 รอบ & `using` ส่วนเกิน | `GlossaryExtractor.cs`, `GlossaryService.cs` |
+| **129** | ✅ Fixed (v7.23) | Perf / Quality | Streaming `WordByWord` ตอน Auto-Split ซ่อนครึ่งแรกระหว่างแปลครึ่งหลัง + ต่อ `\n\n` เกินตอนคิด | `TranslationPipeline.cs` |
 | **130** | 🟢 Low | HTTP Compliance | `LocalWifiServer` เมิน HTTP Verb (`POST`/`HEAD`) & แตก `UriFormatException` เมื่อ Query `%` ผิดรูป | `LocalWifiServer.cs` |
 | **131** | 🟢 Low | Data Safety | ตาราง `GlossaryEntries` ขาด `UNIQUE(StoryId, SourceTerm COLLATE NOCASE)` & `Insert` ไม่ Trim | `NovelDatabase.cs`, `NovelRepository.cs` |
 | **132** | 🟢 Low | Memory / Stability | `WebChapterImportService` `HttpClientHandler` ขาด `PooledConnectionLifetime` และสะสม Cookie ไม่จำกัด | `WebChapterImportService.cs` |
@@ -484,5 +484,5 @@
 | **✅ Wave 2 (v7.20)** | **อุดช่องโหว่ความปลอดภัย (Security) — 18/18 ผ่าน ([wave2-test-report.md](file:///d:/Work/Other/ReadLator/wave2-test-report.md))** | `#5, #6, #7, #40, #44, #90` |
 | **✅ Wave 3 (v7.21)** | **ความเร็ว SQLite & นิยาย 500–2,000 ตอน (Scalability) — 10/10 ผ่าน ([wave3-test-report.md](file:///d:/Work/Other/ReadLator/wave3-test-report.md))** | `#2, #36, #37, #38, #47, #61, #89, #91, #93, #94, #103, #110` |
 | **✅ Wave 4 (v7.22)** | **ลื่นไหลหน้าจอ UI, Virtualization, Streaming & Leaks — 16/16 ผ่าน ([wave4-test-report.md](file:///d:/Work/Other/ReadLator/wave4-test-report.md))** | `#14, #15, #48, #52, #53, #56–#70, #72–#74, #104–#124` |
-| **Wave 5** | **เพิ่มความเร็ว AI (KV-Cache/SSE/TTFT) & คุณภาพคำแปล** | `#17–#35, #75–#88, #125–#129` |
+| **✅ Wave 5 (v7.23)** | **เพิ่มความเร็ว AI (KV-Cache/SSE/TTFT) & คุณภาพคำแปล — 14/14 ผ่าน ([wave5-test-report.md](file:///d:/Work/Other/ReadLator/wave5-test-report.md))** | `#17–#35, #75–#88, #125–#129` |
 | **Wave 6** | **ส่งออกมือถือ/ฟอนต์/เว็บ & เก็บงานละเอียด** | `#8, #39, #41–#43, #45, #46, #92, #95–#102, #130–#140` |
