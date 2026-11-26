@@ -29,7 +29,7 @@ public sealed record WebMultiImportOptions(
     int EndChapter = 10)
 {
     public int EffectiveCount => Mode == WebImportRangeMode.ByRange
-        ? Math.Clamp(EndChapter - StartChapter + 1, 1, 200)
+        ? Math.Clamp(Math.Abs(EndChapter - StartChapter) + 1, 1, 200)
         : Math.Clamp(Count, 1, 200);
 }
 
@@ -40,10 +40,25 @@ public sealed record WebChapterResult(
     string? RawTitle = null,
     string? SourceUrl = null);
 
-public static class WebChapterImportService
+public static partial class WebChapterImportService
 {
     public const int MaxResponseBytes = 5 * 1024 * 1024;
     private static readonly HttpClient HttpClient = CreateHttpClient();
+
+    [GeneratedRegex(@"<\s*br\s*/?\s*>|</\s*(?:p|div|li|h[1-6])\s*>", RegexOptions.IgnoreCase, 200)]
+    private static partial Regex BlockTagNewlineRegex();
+
+    [GeneratedRegex(@"\{(?:n|0)\}", RegexOptions.IgnoreCase, 200)]
+    private static partial Regex TemplatePlaceholderRegex();
+
+    [GeneratedRegex(@"\s+", RegexOptions.None, 200)]
+    private static partial Regex WhitespaceCollapseRegex();
+
+    [GeneratedRegex(@"\n{3,}", RegexOptions.None, 200)]
+    private static partial Regex MultiNewlineRegex();
+
+    [GeneratedRegex(@"<meta\b[^>]*?\bcharset\s*=\s*[""']?\s*([a-zA-Z0-9_\-]+)", RegexOptions.IgnoreCase, 200)]
+    private static partial Regex MetaCharsetRegex();
 
     private static HttpClient CreateHttpClient()
     {
@@ -125,7 +140,7 @@ public static class WebChapterImportService
         string rawUrl = options.Url?.Trim() ?? string.Empty;
         int totalTarget = options.EffectiveCount;
         int startChapter = Math.Max(1, Math.Min(options.StartChapter, options.EndChapter));
-        int endChapter = Math.Max(startChapter, options.EndChapter);
+        int endChapter = Math.Max(1, Math.Max(options.StartChapter, options.EndChapter));
         if (options.Mode == WebImportRangeMode.ByRange)
         {
             totalTarget = Math.Clamp(endChapter - startChapter + 1, 1, 200);
@@ -215,7 +230,8 @@ public static class WebChapterImportService
 
             if (currentChapter == null)
             {
-                if (string.IsNullOrWhiteSpace(currentUrl) || !visited.Add(currentUrl))
+                string reqKey = NormalizeVisitedUrlKey(currentUrl);
+                if (string.IsNullOrWhiteSpace(reqKey) || !visited.Add(reqKey))
                 {
                     break;
                 }
@@ -225,11 +241,20 @@ public static class WebChapterImportService
                     await Task.Delay(delayMs, cancellationToken);
                 }
 
-                currentChapter = await FetchReadableChapterAsync(currentUrl, client, cancellationToken);
+                var fetched = await FetchReadableChapterAsync(currentUrl!, client, cancellationToken);
+                string finalKey = NormalizeVisitedUrlKey(fetched.SourceUrl ?? currentUrl);
+                if (!string.IsNullOrWhiteSpace(finalKey) &&
+                    !string.Equals(finalKey, reqKey, StringComparison.OrdinalIgnoreCase) &&
+                    !visited.Add(finalKey))
+                {
+                    break;
+                }
+                currentChapter = fetched;
             }
             else
             {
-                visited.Add(currentUrl!);
+                visited.Add(NormalizeVisitedUrlKey(currentUrl));
+                visited.Add(NormalizeVisitedUrlKey(currentChapter.SourceUrl));
             }
 
             imported++;
@@ -241,7 +266,8 @@ public static class WebChapterImportService
                 ? currentChapter.NextChapterUrl ?? TryReplaceUrlChapterNumber(initialUrl, startChapter + i + 1)
                 : currentChapter.NextChapterUrl;
 
-            if (string.IsNullOrWhiteSpace(nextUrl) || visited.Contains(nextUrl))
+            string nextKey = NormalizeVisitedUrlKey(nextUrl);
+            if (string.IsNullOrWhiteSpace(nextKey) || visited.Contains(nextKey))
             {
                 break;
             }
@@ -454,37 +480,53 @@ public static class WebChapterImportService
 
         if (string.IsNullOrWhiteSpace(html)) return false;
 
-        var reader = new Reader(url, html);
-        var article = reader.GetArticle();
-        string readerText = article != null && !string.IsNullOrWhiteSpace(article.TextContent)
-            ? NormalizeText(article.TextContent)
-            : string.Empty;
-        bool readerOk = article != null &&
-            !string.IsNullOrWhiteSpace(readerText) &&
-            (article.IsReadable || readerText.Length >= 80);
+        var parser = new HtmlParser();
+        using var doc = parser.ParseDocument(html);
 
-        bool domOk = TryExtractFromNovelDom(html, out string? domRawTitle, out string domContent, out bool domSpecific);
+        // ดึงชื่อเรื่องและลิงก์ตอนถัดไปจาก DOM เดิมก่อนลบโหนดรบกวน
+        string? detectedStoryTitle = TryExtractStoryTitleFromDocument(doc);
+        string? nextUrl = ExtractNextChapterUrlFromDocument(url, doc);
+
+        bool domOk = TryExtractFromNovelDom(doc, parser, out string? domRawTitle, out string domContent, out bool domSpecific);
 
         string normalized;
         string? rawTitle;
-        if (domOk && (!readerOk || (domSpecific && domContent.Length >= readerText.Length * 0.5) || domContent.Length > readerText.Length * 1.2))
+        if (domOk && domSpecific)
         {
             normalized = domContent;
-            rawTitle = !string.IsNullOrWhiteSpace(domRawTitle) ? domRawTitle : article?.Title;
-            isSpecificNovelContainer = domSpecific;
-        }
-        else if (readerOk)
-        {
-            normalized = readerText;
-            rawTitle = article!.Title;
+            rawTitle = domRawTitle;
+            isSpecificNovelContainer = true;
         }
         else
         {
-            if (ContainsFontCipherObfuscation(html, checkRawHtmlBody: true))
+            var reader = new Reader(url, html);
+            var article = reader.GetArticle();
+            string readerText = article != null && !string.IsNullOrWhiteSpace(article.TextContent)
+                ? NormalizeText(article.TextContent)
+                : string.Empty;
+            bool readerOk = article != null &&
+                !string.IsNullOrWhiteSpace(readerText) &&
+                (article.IsReadable || readerText.Length >= 80);
+
+            if (domOk && (!readerOk || domContent.Length > readerText.Length * 1.2))
             {
-                throw CreateFontCipherNotSupportedException();
+                normalized = domContent;
+                rawTitle = !string.IsNullOrWhiteSpace(domRawTitle) ? domRawTitle : article?.Title;
+                isSpecificNovelContainer = domSpecific;
             }
-            return false;
+            else if (readerOk)
+            {
+                normalized = readerText;
+                rawTitle = article!.Title;
+            }
+            else
+            {
+                if (ContainsFontCipherObfuscation(html, checkRawHtmlBody: true))
+                {
+                    throw CreateFontCipherNotSupportedException();
+                }
+                return false;
+            }
         }
 
         if (ContainsFontCipherObfuscation(normalized, htmlHint: html))
@@ -495,9 +537,7 @@ public static class WebChapterImportService
         int spaceWords = normalized.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
         unitCount = Math.Max(spaceWords, normalized.Length / 5);
 
-        string? detectedStoryTitle = TryExtractStoryTitleFromHtml(html);
         string title = SmartChapterNaming.ResolveTitle(rawTitle, normalized, 0, detectedStoryTitle, url);
-        string? nextUrl = ExtractNextChapterUrl(url, html);
         result = new WebChapterResult(title, normalized, nextUrl, rawTitle, url);
         return true;
     }
@@ -579,7 +619,15 @@ public static class WebChapterImportService
         if (string.IsNullOrWhiteSpace(html)) return false;
 
         var parser = new HtmlParser();
-        var doc = parser.ParseDocument(html);
+        using var doc = parser.ParseDocument(html);
+        return TryExtractFromNovelDom(doc, parser, out rawTitle, out content, out isSpecificNovelContainer);
+    }
+
+    private static bool TryExtractFromNovelDom(IDocument doc, HtmlParser parser, out string? rawTitle, out string content, out bool isSpecificNovelContainer)
+    {
+        rawTitle = null;
+        content = string.Empty;
+        isSpecificNovelContainer = false;
 
         foreach (var selector in new[] { "#chapter-heading", ".chapter-title", "h1.entry-title", "h1" })
         {
@@ -599,7 +647,7 @@ public static class WebChapterImportService
             noise.Remove();
         }
 
-        foreach (var el in doc.All.ToList())
+        foreach (var el in doc.QuerySelectorAll("[style]").ToList())
         {
             string? styleAttr = el.GetAttribute("style");
             if (!string.IsNullOrWhiteSpace(styleAttr) && HiddenStyleRegex.IsMatch(styleAttr))
@@ -613,11 +661,8 @@ public static class WebChapterImportService
             var container = doc.QuerySelector(selector);
             if (container == null) continue;
 
-            string blockHtml = Regex.Replace(
-                container.InnerHtml,
-                @"(?i)<\s*br\s*/?\s*>|</\s*(?:p|div|li|h[1-6])\s*>",
-                "\n");
-            var fragDoc = parser.ParseDocument($"<div>{blockHtml}</div>");
+            string blockHtml = BlockTagNewlineRegex().Replace(container.InnerHtml, "\n");
+            using var fragDoc = parser.ParseDocument($"<div>{blockHtml}</div>");
             string fullText = NormalizeText(fragDoc.Body?.TextContent ?? string.Empty);
 
             var paragraphs = container.QuerySelectorAll("p")
@@ -644,8 +689,12 @@ public static class WebChapterImportService
     internal static string? TryExtractStoryTitleFromHtml(string html)
     {
         if (string.IsNullOrWhiteSpace(html)) return null;
-        var doc = new HtmlParser().ParseDocument(html);
+        using var doc = new HtmlParser().ParseDocument(html);
+        return TryExtractStoryTitleFromDocument(doc);
+    }
 
+    private static string? TryExtractStoryTitleFromDocument(IDocument doc)
+    {
         foreach (var selector in new[]
                  {
                      "meta[property='og:novel:book_name']",
@@ -703,13 +752,18 @@ public static class WebChapterImportService
             return TryIncrementUrlChapterNumber(currentUrl);
         }
 
-        if (!Uri.TryCreate(currentUrl.Trim(), UriKind.Absolute, out var baseUri))
+        using var doc = new HtmlParser().ParseDocument(html);
+        return ExtractNextChapterUrlFromDocument(currentUrl, doc);
+    }
+
+    private static string? ExtractNextChapterUrlFromDocument(string currentUrl, IDocument doc)
+    {
+        if (string.IsNullOrWhiteSpace(currentUrl) || !Uri.TryCreate(currentUrl.Trim(), UriKind.Absolute, out var baseUri))
         {
             return null;
         }
 
         string currentClean = StripFragment(baseUri).ToString();
-        var doc = new HtmlParser().ParseDocument(html);
 
         foreach (var link in doc.QuerySelectorAll("link[rel]"))
         {
@@ -961,6 +1015,14 @@ public static class WebChapterImportService
         return current.HasValue ? TryReplaceUrlChapterNumber(url, current.Value + 1) : null;
     }
 
+    private static string NormalizeVisitedUrlKey(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return string.Empty;
+        return Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)
+            ? StripFragment(uri).ToString()
+            : url.Trim();
+    }
+
     public static string? TryReplaceUrlChapterNumber(string? url, int targetChapter)
     {
         if (string.IsNullOrWhiteSpace(url) || targetChapter < 0) return null;
@@ -968,7 +1030,7 @@ public static class WebChapterImportService
         string trimmed = url.Trim();
         if (IsTemplateUrl(trimmed))
         {
-            return Regex.Replace(trimmed, @"\{(?:n|0)\}", targetChapter.ToString(), RegexOptions.IgnoreCase);
+            return TemplatePlaceholderRegex().Replace(trimmed, targetChapter.ToString());
         }
 
         if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)) return null;
@@ -1170,7 +1232,7 @@ public static class WebChapterImportService
     }
 
     private static string NormalizeWhitespace(string raw)
-        => string.IsNullOrWhiteSpace(raw) ? string.Empty : Regex.Replace(raw, @"\s+", " ").Trim();
+        => string.IsNullOrWhiteSpace(raw) ? string.Empty : WhitespaceCollapseRegex().Replace(raw, " ").Trim();
 
     private static string NormalizeText(string raw)
     {
@@ -1179,7 +1241,7 @@ public static class WebChapterImportService
             .Select(l => l.Trim());
 
         string joined = string.Join("\n", lines);
-        return Regex.Replace(joined, @"\n{3,}", "\n\n").Trim();
+        return MultiNewlineRegex().Replace(joined, "\n\n").Trim();
     }
 
     public static bool IsBlockedIpAddress(IPAddress ip)
@@ -1290,20 +1352,107 @@ public static class WebChapterImportService
             ms.Write(buffer, 0, read);
         }
 
-        Encoding encoding = Encoding.UTF8;
-        string? charset = content.Headers.ContentType?.CharSet?.Trim('"', ' ');
-        if (!string.IsNullOrWhiteSpace(charset))
+        return DecodeHtmlBytes(ms.GetBuffer(), (int)ms.Length, content.Headers.ContentType?.CharSet?.Trim('"', ' '));
+    }
+
+    internal static string DecodeHtmlBytes(byte[] buffer, int length, string? headerCharset)
+    {
+        if (length <= 0) return string.Empty;
+
+        if (length >= 3 && buffer[0] == 0xEF && buffer[1] == 0xBB && buffer[2] == 0xBF)
+            return Encoding.UTF8.GetString(buffer, 3, length - 3);
+        if (length >= 2 && buffer[0] == 0xFF && buffer[1] == 0xFE)
+            return Encoding.Unicode.GetString(buffer, 2, length - 2);
+        if (length >= 2 && buffer[0] == 0xFE && buffer[1] == 0xFF)
+            return Encoding.BigEndianUnicode.GetString(buffer, 2, length - 2);
+
+        string? charset = string.IsNullOrWhiteSpace(headerCharset) ? null : headerCharset.Trim();
+        if (charset == null)
         {
-            try
+            string headAscii = Encoding.Latin1.GetString(buffer, 0, Math.Min(length, 4096));
+            var metaMatch = MetaCharsetRegex().Match(headAscii);
+            if (metaMatch.Success)
             {
-                encoding = Encoding.GetEncoding(charset);
-            }
-            catch (ArgumentException)
-            {
-                encoding = Encoding.UTF8;
+                charset = metaMatch.Groups[1].Value.Trim();
             }
         }
 
-        return encoding.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+        if (!string.IsNullOrWhiteSpace(charset))
+        {
+            if (charset.Equals("windows-874", StringComparison.OrdinalIgnoreCase)
+                || charset.Equals("cp874", StringComparison.OrdinalIgnoreCase)
+                || charset.Equals("tis-620", StringComparison.OrdinalIgnoreCase)
+                || charset.Equals("tis620", StringComparison.OrdinalIgnoreCase)
+                || charset.Equals("iso-8859-11", StringComparison.OrdinalIgnoreCase))
+            {
+                return DecodeWindows874(buffer, length);
+            }
+
+            if (charset.Equals("windows-1252", StringComparison.OrdinalIgnoreCase)
+                || charset.Equals("cp1252", StringComparison.OrdinalIgnoreCase))
+            {
+                return DecodeWindows1252(buffer, length);
+            }
+
+            try
+            {
+                return Encoding.GetEncoding(charset).GetString(buffer, 0, length);
+            }
+            catch (ArgumentException)
+            {
+            }
+        }
+
+        return Encoding.UTF8.GetString(buffer, 0, length);
+    }
+
+    internal static string DecodeWindows874(byte[] buffer, int length)
+    {
+        var chars = new char[length];
+        for (int i = 0; i < length; i++)
+        {
+            byte b = buffer[i];
+            chars[i] = b switch
+            {
+                < 0x80 => (char)b,
+                0x80 => '\u20AC',
+                0x85 => '\u2026',
+                0x91 => '\u2018',
+                0x92 => '\u2019',
+                0x93 => '\u201C',
+                0x94 => '\u201D',
+                0x95 => '\u2022',
+                0x96 => '\u2013',
+                0x97 => '\u2014',
+                >= 0xA1 and <= 0xDA => (char)(0x0E01 + (b - 0xA1)),
+                >= 0xDF and <= 0xFB => (char)(0x0E3F + (b - 0xDF)),
+                0xA0 => '\u00A0',
+                _ => '\uFFFD'
+            };
+        }
+        return new string(chars);
+    }
+
+    private static string DecodeWindows1252(byte[] buffer, int length)
+    {
+        ReadOnlySpan<char> cp1252Extra =
+        [
+            '\u20AC', '\uFFFD', '\u201A', '\u0192', '\u201E', '\u2026', '\u2020', '\u2021',
+            '\u02C6', '\u2030', '\u0160', '\u2039', '\u0152', '\uFFFD', '\u017D', '\uFFFD',
+            '\uFFFD', '\u2018', '\u2019', '\u201C', '\u201D', '\u2022', '\u2013', '\u2014',
+            '\u02DC', '\u2122', '\u0161', '\u203A', '\u0153', '\uFFFD', '\u017E', '\u0178'
+        ];
+
+        var chars = new char[length];
+        for (int i = 0; i < length; i++)
+        {
+            byte b = buffer[i];
+            chars[i] = b switch
+            {
+                >= 0x80 and <= 0x9F => cp1252Extra[b - 0x80],
+                _ => (char)b
+            };
+        }
+        return new string(chars);
     }
 }

@@ -286,7 +286,18 @@ public partial class BrowserImportWindow : Window
         if (e.Key == Key.Enter)
         {
             e.Handled = true;
-            WebView.Navigate(UrlTextBox.Text ?? string.Empty);
+            string rawUrl = UrlTextBox.Text?.Trim() ?? string.Empty;
+            if (!rawUrl.Contains("://", StringComparison.Ordinal) &&
+                !string.Equals(rawUrl, "about:blank", StringComparison.OrdinalIgnoreCase))
+            {
+                rawUrl = "https://" + rawUrl;
+            }
+            if (!IsAllowedNavigationUri(rawUrl))
+            {
+                StatusText.Text = "ไม่อนุญาตให้เปิด URL นี้ (รองรับเฉพาะเว็บ http/https สาธารณะเท่านั้น)";
+                return;
+            }
+            WebView.Navigate(rawUrl);
         }
     }
 

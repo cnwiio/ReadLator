@@ -1,0 +1,20 @@
+﻿{
+    "Version":  "v7.23",
+    "TotalTests":  12,
+    "PassedTests":  0,
+    "FailedTests":  12,
+    "Outcomes":  {
+                     "NovelTranslator.Tests.Wave6ExportWebAndPolishTests.Wave6_07_AppSettings_AtomicFlushSave_CorruptBackup_NullShortkeysAndBoundsClamping":  "Failed",
+                     "NovelTranslator.Tests.Wave6ExportWebAndPolishTests.Wave6_04_CustomFontService_CachesDirectoryScan_ValidatesEncodingId_HandlesCollisionsAndLockedDelete":  "Failed",
+                     "NovelTranslator.Tests.Wave6ExportWebAndPolishTests.Wave6_06_WebImport_ReverseRangeCount_RedirectVisitedLoopGuard_AndNoDoubleWrappedHttpError":  "Failed",
+                     "NovelTranslator.Tests.Wave6ExportWebAndPolishTests.Wave6_03_LocalWifiServer_LazyChapterApi_GzipCompression_SafeStopCts_AndVirtualAdapterFilter":  "Failed",
+                     "NovelTranslator.Tests.Wave6ExportWebAndPolishTests.Wave6_05_WebImport_CharsetSniffingMetaAndThai874_AndSinglePassDomExtraction":  "Failed",
+                     "NovelTranslator.Tests.Wave6ExportWebAndPolishTests.Wave6_08_SmartChapterNaming_First5LinesScan_RegexTimeoutsAndNoDynamicRegexCacheChurn":  "Failed",
+                     "NovelTranslator.Tests.Wave6ExportWebAndPolishTests.Wave6_01_MobileHtml_SafeLocalStorage_FragmentOptions_SingleNewlineSplit_AndSafeOfflineDefaults":  "Failed",
+                     "NovelTranslator.Tests.Wave6ExportWebAndPolishTests.Wave6_12_AppPolish_ScrollBarVisible_SkipLightThemeRedundantApply_SplashUiThreadGuard_DebugLogAndCleanXaml":  "Failed",
+                     "NovelTranslator.Tests.Wave6ExportWebAndPolishTests.Wave6_10_NovelDatabase_GlossaryUniqueIndexDeduplicatesAndEnforcesCaseInsensitiveUniqueness":  "Failed",
+                     "NovelTranslator.Tests.Wave6ExportWebAndPolishTests.Wave6_09_TextExportImport_StreamingAtomicExport_SizeCapAndThaiAnsi874ImportFallback":  "Failed",
+                     "NovelTranslator.Tests.Wave6ExportWebAndPolishTests.Wave6_11_MainViewModel_FakeProgressReuseAndCloseStop_AutoGlossaryStoryGuard_WifiThreadSafeSnapshot_AndParagraphRetranslateCanExecute":  "Failed",
+                     "NovelTranslator.Tests.Wave6ExportWebAndPolishTests.Wave6_02_MobileEpub_SanitizesXmlControlChars_MapsTargetLang_HandlesEmptyChapters_AndAtomicWrite":  "Failed"
+                 }
+}

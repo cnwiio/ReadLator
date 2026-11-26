@@ -34,6 +34,11 @@ public partial class MainViewModel : ObservableObject
     private LocalWifiServer? _wifiServer;
     private readonly DispatcherTimer _autoSaveTimer;
     private DispatcherTimer? _fakeProgressTimer;
+    private double _fakeProgressBase;
+    private double _fakeProgressSpan;
+    private double _fakeProgressSub;
+    private long _wifiPreferredStoryId;
+    private volatile string _wifiPreferredFontFamily = "Tahoma";
     private readonly HashSet<Chapter> _translatingChapters = new();
     private readonly object _translatingChaptersLock = new();
     private readonly object _activeSavesLock = new();
@@ -372,6 +377,7 @@ public partial class MainViewModel : ObservableObject
 
     partial void OnEditorFontFamilyChanged(string value)
     {
+        _wifiPreferredFontFamily = string.IsNullOrWhiteSpace(value) ? "Tahoma" : value;
         EditorFontFamilyObject = CreateFontFamilySafe(value);
         if (!_isReloadingSettings && !string.IsNullOrWhiteSpace(value) && _settings != null)
         {
@@ -584,6 +590,7 @@ public partial class MainViewModel : ObservableObject
                 _editorFontFamily = _settings.EditorFontFamily;
             }
             _editorFontFamilyObject = CreateFontFamilySafe(_editorFontFamily);
+            _wifiPreferredFontFamily = _editorFontFamily;
             _themeMode = string.IsNullOrWhiteSpace(_settings.ThemeMode) ? "Light" : _settings.ThemeMode;
             _brightnessLevel = _settings.BrightnessLevel is >= 30.0 and <= 100.0 ? _settings.BrightnessLevel : 100.0;
             UpdateActiveModelDisplay();
@@ -785,6 +792,7 @@ public partial class MainViewModel : ObservableObject
 
     public async Task PrepareForCloseAsync()
     {
+        StopFakeProgressTimer();
         CancelPendingFilterDebounce();
         CancelPendingWordCountDebounce();
         try { _translationCts?.Cancel(); } catch { }
@@ -1092,6 +1100,7 @@ public partial class MainViewModel : ObservableObject
         }
         if (_isRevertingStorySelection) return;
 
+        Interlocked.Exchange(ref _wifiPreferredStoryId, newValue?.Id ?? 0);
         _activeStoryLoadTask = LoadStoryChaptersCoreAsync(newValue);
     }
 
@@ -1625,16 +1634,31 @@ public partial class MainViewModel : ObservableObject
     {
         lock (_fakeProgressLock)
         {
-            _fakeProgressTimer?.Stop();
-            double currentSubProgress = 0.0;
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
-            timer.Tick += (_, _) =>
+            _fakeProgressBase = basePercent;
+            _fakeProgressSpan = spanPercent;
+            _fakeProgressSub = 0.0;
+
+            if (_fakeProgressTimer == null)
             {
-                currentSubProgress += (42.0 - currentSubProgress) * 0.08;
-                TranslationProgressPercentage = Math.Min(99.0, basePercent + (spanPercent * (Math.Min(45.0, currentSubProgress) / 100.0)));
-            };
-            _fakeProgressTimer = timer;
-            timer.Start();
+                var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+                timer.Tick += (_, _) =>
+                {
+                    double nextPercent;
+                    lock (_fakeProgressLock)
+                    {
+                        _fakeProgressSub += (42.0 - _fakeProgressSub) * 0.08;
+                        nextPercent = Math.Min(99.0, _fakeProgressBase + (_fakeProgressSpan * (Math.Min(45.0, _fakeProgressSub) / 100.0)));
+                    }
+                    TranslationProgressPercentage = nextPercent;
+                };
+                _fakeProgressTimer = timer;
+            }
+            else
+            {
+                _fakeProgressTimer.Stop();
+            }
+
+            _fakeProgressTimer.Start();
         }
     }
 
@@ -1643,7 +1667,6 @@ public partial class MainViewModel : ObservableObject
         lock (_fakeProgressLock)
         {
             _fakeProgressTimer?.Stop();
-            _fakeProgressTimer = null;
         }
     }
 
@@ -3455,7 +3478,14 @@ public partial class MainViewModel : ObservableObject
             {
                 await FlushPendingSaveAsync();
                 _wifiServer?.Dispose();
-                _wifiServer = new LocalWifiServer(_repository, () => SelectedStory?.Id, getPreferredFontFamily: () => EditorFontFamily);
+                _wifiServer = new LocalWifiServer(
+                    _repository,
+                    () =>
+                    {
+                        long id = Interlocked.Read(ref _wifiPreferredStoryId);
+                        return id > 0 ? id : null;
+                    },
+                    getPreferredFontFamily: () => _wifiPreferredFontFamily);
                 _wifiServer.Start();
                 OnPropertyChanged(nameof(IsWifiServerRunning));
                 OnPropertyChanged(nameof(WifiServerMenuText));
@@ -3543,6 +3573,7 @@ public partial class MainViewModel : ObservableObject
             return Array.Empty<GlossaryEntry>();
         }
 
+        long? initialSelectedStoryId = SelectedStory?.Id;
         var effectiveSettings = settingsOverride ?? _settings;
         ILlmClient llm = llmClientOverride ?? CreateLlmClient(effectiveSettings);
         var extractor = new GlossaryExtractor(llm, effectiveSettings);
@@ -3574,18 +3605,25 @@ public partial class MainViewModel : ObservableObject
             return Array.Empty<GlossaryEntry>();
         }
 
-        if (ReferenceEquals(SelectedStory, story))
+        if (SelectedStory?.Id == story.Id)
         {
             await Editor.RefreshActiveGlossaryAsync(story.Id, OriginalText);
         }
 
-        string preview = string.Join(", ", inserted.Take(4).Select(e => $"{e.SourceTerm} → {e.TargetTerm}"));
-        if (inserted.Count > 4)
+        bool switchedAway = initialSelectedStoryId.HasValue
+            ? SelectedStory?.Id != story.Id
+            : (SelectedStory != null && SelectedStory.Id != story.Id);
+
+        if (!cancellationToken.IsCancellationRequested && !switchedAway)
         {
-            preview += $" และอีก {inserted.Count - 4} คำ";
+            string preview = string.Join(", ", inserted.Take(4).Select(e => $"{e.SourceTerm} → {e.TargetTerm}"));
+            if (inserted.Count > 4)
+            {
+                preview += $" และอีก {inserted.Count - 4} คำ";
+            }
+            AutoGlossaryNotificationText = $"เพิ่มชื่อเฉพาะเข้า Glossary อัตโนมัติ {inserted.Count} คำ: {preview}";
+            HasAutoGlossaryNotification = true;
         }
-        AutoGlossaryNotificationText = $"เพิ่มชื่อเฉพาะเข้า Glossary อัตโนมัติ {inserted.Count} คำ: {preview}";
-        HasAutoGlossaryNotification = true;
 
         return inserted;
     }

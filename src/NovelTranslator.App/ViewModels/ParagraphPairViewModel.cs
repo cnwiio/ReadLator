@@ -20,6 +20,7 @@ public partial class ParagraphPairViewModel : ObservableObject
     private string _translatedText = string.Empty;
 
     [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(RetranslateCommand))]
     private bool _isRetranslating;
 
     public ObservableCollection<GlossaryEntry> MatchedGlossary { get; } = new();
@@ -40,7 +41,9 @@ public partial class ParagraphPairViewModel : ObservableObject
         OnContentChanged?.Invoke(this);
     }
 
-    [RelayCommand]
+    private bool CanRetranslate() => !IsRetranslating;
+
+    [RelayCommand(CanExecute = nameof(CanRetranslate))]
     public async Task RetranslateAsync()
     {
         if (IsRetranslating || OnRetranslateRequested == null) return;

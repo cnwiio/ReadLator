@@ -23,6 +23,8 @@ sealed class Program
             .UsePlatformDetect()
 #if DEBUG
             .WithDeveloperTools()
-#endif
             .LogToTrace();
+#else
+            ;
+#endif
 }

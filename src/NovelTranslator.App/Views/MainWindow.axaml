@@ -6,7 +6,7 @@
         x:Class="NovelTranslator.App.Views.MainWindow"
         x:DataType="vm:MainViewModel"
         Icon="/Assets/avalonia-logo.ico"
-        Title="โปรแกรมแปลนิยายด้วย AI (NovelTranslator) v7.23"
+        Title="โปรแกรมแปลนิยายด้วย AI (NovelTranslator) v7.24"
         Width="1400" Height="880"
         MinWidth="960" MinHeight="640"
         WindowStartupLocation="CenterScreen"
@@ -939,7 +939,7 @@
         </Grid>
 
         <!-- Overlay Canvas สำหรับ Floating Drag Ghost Card และ MMB Scroll Anchor -->
-        <Canvas x:Name="DragGhostCanvas" Grid.RowSpan="2" IsHitTestVisible="False" ZIndex="9999" IsVisible="True">
+        <Canvas x:Name="DragGhostCanvas" IsHitTestVisible="False" ZIndex="9999" IsVisible="True">
             <Border x:Name="DragGhostBorder" Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1"
                     CornerRadius="8" Padding="12,8" BoxShadow="0 4 16 0 #30000000" Opacity="0.96" IsVisible="False">
                 <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -977,7 +977,7 @@
         </Canvas>
 
         <!-- Dimming Overlay สำหรับปรับแสงหน้าจอ (Light Adjustment) -->
-        <Border Grid.RowSpan="2" Background="#000000" Opacity="{Binding DimOverlayOpacity}"
+        <Border Background="#000000" Opacity="{Binding DimOverlayOpacity}"
                 IsHitTestVisible="False" ZIndex="9990" />
 
         <!-- Popup สำหรับเพิ่มคำศัพท์เข้า Glossary เมื่อมีการลากคลุมคำ -->

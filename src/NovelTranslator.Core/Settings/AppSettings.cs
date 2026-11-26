@@ -233,6 +233,26 @@ public class AppSettings
         return Path.Combine(folder, "settings.json");
     }
 
+    internal void Normalize()
+    {
+        Shortkeys ??= new ShortkeysSettings();
+        Temperature = Math.Clamp(Temperature, 0.0f, 2.0f);
+        TopP = Math.Clamp(TopP, 0.01f, 1.0f);
+        FrequencyPenalty = Math.Clamp(FrequencyPenalty, -2.0f, 2.0f);
+        MaxTokens = Math.Clamp(MaxTokens, 0, 131072);
+        RequestTimeoutSeconds = Math.Clamp(RequestTimeoutSeconds, 10, 1800);
+        MaxChunkWords = Math.Clamp(MaxChunkWords, 100, 10000);
+        MaxParallelChapters = Math.Clamp(MaxParallelChapters, 1, 8);
+        ContextParagraphCount = Math.Clamp(ContextParagraphCount, 0, 20);
+        MaxEnglishRatioPercent = Math.Clamp(MaxEnglishRatioPercent, 0, 100);
+        MaxRetryAttempts = Math.Clamp(MaxRetryAttempts, 0, 10);
+        BrightnessLevel = Math.Clamp(BrightnessLevel, 30.0, 100.0);
+        EditorFontSize = Math.Clamp(EditorFontSize, 10, 96);
+        AutoSaveDelaySeconds = Math.Clamp(AutoSaveDelaySeconds, 1.0, 60.0);
+        MmbScrollSensitivity = Math.Clamp(MmbScrollSensitivity, 0.1, 5.0);
+        SidebarWidth = Math.Clamp(SidebarWidth, 160.0, 600.0);
+    }
+
     public static AppSettings Load(string? customPath = null)
     {
         string path = string.IsNullOrWhiteSpace(customPath) ? GetSettingsFilePath() : customPath;
@@ -250,6 +270,7 @@ public class AppSettings
                         var settings = JsonSerializer.Deserialize<AppSettings>(json);
                         if (settings != null)
                         {
+                            settings.Normalize();
                             settings.ApiKey = SanitizeApiKey(UnprotectApiKey(settings.ApiKey), out _, out _);
                             return settings;
                         }
@@ -258,47 +279,70 @@ public class AppSettings
                     {
                         Thread.Sleep(50);
                     }
+                    catch (JsonException)
+                    {
+                        try { File.Copy(path, path + ".corrupt.bak", overwrite: true); } catch { }
+                        break;
+                    }
                     catch
                     {
-                        // หากไฟล์เสียหายหรืออ่านไม่ได้ในรอบสุดท้าย ให้ใช้ค่าเริ่มต้น
+                        break;
                     }
                 }
             }
-            return new AppSettings();
+            var fallback = new AppSettings();
+            fallback.Normalize();
+            return fallback;
         }
     }
 
     public void Save(string? targetPath = null)
     {
         string path = string.IsNullOrWhiteSpace(targetPath) ? GetSettingsFilePath() : targetPath;
-        string tempPath = path + ".tmp";
+        string? dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
         var snapshot = Clone();
+        snapshot.Normalize();
         snapshot.ApiKey = ProtectApiKey(snapshot.ApiKey);
 
         lock (FileLock)
         {
-            for (int attempt = 0; attempt < 3; attempt++)
+            try
             {
-                try
+                for (int attempt = 0; attempt < 3; attempt++)
                 {
-                    string json = JsonSerializer.Serialize(snapshot, JsonOptions);
-                    using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
-                    using (var writer = new StreamWriter(stream))
+                    try
                     {
-                        writer.Write(json);
-                        writer.Flush();
+                        string json = JsonSerializer.Serialize(snapshot, JsonOptions);
+                        using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                        using (var writer = new StreamWriter(stream))
+                        {
+                            writer.Write(json);
+                            writer.Flush();
+                            stream.Flush(flushToDisk: true);
+                        }
+                        File.Move(tempPath, path, overwrite: true);
+                        if (!OperatingSystem.IsWindows())
+                        {
+                            try { File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { }
+                        }
+                        break;
                     }
-                    File.Move(tempPath, path, overwrite: true);
-                    if (!OperatingSystem.IsWindows())
+                    catch (IOException) when (attempt < 2)
                     {
-                        try { File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch { }
+                        Thread.Sleep(50);
                     }
-                    break;
                 }
-                catch (IOException) when (attempt < 2)
-                {
-                    Thread.Sleep(50);
-                }
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                throw;
             }
         }
     }

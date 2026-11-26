@@ -35,23 +35,26 @@ public static partial class SmartChapterNaming
 
     private const string NumPattern = @"(?<num>\d+|One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|Eleven|Twelve|Thirteen|Fourteen|Fifteen|Sixteen|Seventeen|Eighteen|Nineteen|Twenty)";
 
-    [GeneratedRegex(@"^(?:Chapter|Chap\.?|Ch\.?|Episode|Ep\.?|ตอนที่|บทที่)\s*0*" + NumPattern + @"\b(?:\s*[:\.\-–—]\s*|\s+)?(?<sub>.*)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:Chapter|Chap\.?|Ch\.?|Episode|Ep\.?|ตอนที่|บทที่)\s*0*" + NumPattern + @"\b(?:\s*[:\.\-–—]\s*|\s+)?(?<sub>.*)$", RegexOptions.IgnoreCase, 200)]
     private static partial Regex StartChapterHeadingRegex();
 
-    [GeneratedRegex(@"^(?<prefix>.+?)\s*(?:[:\|\-–—]\s*|\s+)(?:Chapter|Chap\.?|Ch\.?|Episode|Ep\.?|ตอนที่|บทที่)\s*0*" + NumPattern + @"\b(?:\s*[:\.\-–—]\s*|\s+)?(?<sub>.*)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?<prefix>.+?)\s*(?:[:\|\-–—]\s*|\s+)(?:Chapter|Chap\.?|Ch\.?|Episode|Ep\.?|ตอนที่|บทที่)\s*0*" + NumPattern + @"\b(?:\s*[:\.\-–—]\s*|\s+)?(?<sub>.*)$", RegexOptions.IgnoreCase, 200)]
     private static partial Regex InlineChapterHeadingRegex();
 
-    [GeneratedRegex(@"^第\s*0*(?<num>\d+)\s*[章话節回](?:\s*[:\.\-–—]?\s*)(?<sub>.*)$")]
+    [GeneratedRegex(@"^第\s*0*(?<num>\d+)\s*[章话節回](?:\s*[:\.\-–—]?\s*)(?<sub>.*)$", RegexOptions.None, 200)]
     private static partial Regex StartCjkChapterHeadingRegex();
 
-    [GeneratedRegex(@"^(?<prefix>.+?)\s*(?:[:\|\-–—]\s*|\s+)第\s*0*(?<num>\d+)\s*[章话節回](?:\s*[:\.\-–—]?\s*)(?<sub>.*)$")]
+    [GeneratedRegex(@"^(?<prefix>.+?)\s*(?:[:\|\-–—]\s*|\s+)第\s*0*(?<num>\d+)\s*[章话節回](?:\s*[:\.\-–—]?\s*)(?<sub>.*)$", RegexOptions.None, 200)]
     private static partial Regex InlineCjkChapterHeadingRegex();
 
-    [GeneratedRegex(@"^(?:ch|chap|chapter|ep|episode)?[_\-\s]*0*(\d+)(?:[_\-\s\.]+(.*))?$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:ch|chap|chapter|ep|episode)?[_\-\s]*0*(\d+)(?:[_\-\s\.]+(.*))?$", RegexOptions.IgnoreCase, 200)]
     private static partial Regex FileNameNumberRegex();
 
-    [GeneratedRegex(@"\s*(?:\||::|—|–| - )\s*")]
+    [GeneratedRegex(@"\s*(?:\||::|—|–| - )\s*", RegexOptions.None, 200)]
     private static partial Regex TitleSeparatorRegex();
+
+    [GeneratedRegex(@"\s+", RegexOptions.None, 200)]
+    private static partial Regex CollapseWhitespaceRegex();
 
     public static string ResolveTitle(
         string? rawTitleOrFileName,
@@ -89,12 +92,19 @@ public static partial class SmartChapterNaming
     {
         if (string.IsNullOrWhiteSpace(content)) return (null, string.Empty, null);
 
-        var lines = content.Replace("\r\n", "\n").Split('\n');
-        foreach (string rawLine in lines.Take(5))
+        int pos = 0;
+        int scanned = 0;
+        while (pos < content.Length && scanned < 5)
         {
-            string line = rawLine.Trim().Trim('#', '*', ' ', '\t', '【', '】', '[', ']');
+            int nextNl = content.IndexOf('\n', pos);
+            int lineLen = (nextNl >= 0 ? nextNl : content.Length) - pos;
+            string rawLine = content.Substring(pos, Math.Min(lineLen, 300));
+            pos = nextNl >= 0 ? nextNl + 1 : content.Length;
+            scanned++;
+
+            string line = rawLine.Trim().Trim('#', '*', ' ', '\t', '\r', '【', '】', '[', ']');
             if (string.IsNullOrWhiteSpace(line)) continue;
-            if (line.Length > 120) break;
+            if (lineLen > 120 || line.Length > 120) break;
 
             if (IsMatchingStoryOrSiteTitle(line, storyTitle))
             {
@@ -267,24 +277,40 @@ public static partial class SmartChapterNaming
             return string.Empty;
         }
 
-        if (string.IsNullOrWhiteSpace(storyTitle) || storyTitle.Trim().Length < 2)
+        string needle = storyTitle?.Trim() ?? string.Empty;
+        if (needle.Length < 2)
         {
             return cleaned;
         }
 
-        string escaped = Regex.Escape(storyTitle.Trim());
-        // ตัดชื่อเรื่องที่อยู่หน้าสุดหรือท้ายสุดคั่นด้วยตัวแบ่งหรือวงเล็บ
-        cleaned = Regex.Replace(cleaned, $@"^(?:\[|\()?\s*{escaped}\s*(?:\]|\))?(?:\s*[:\|\-–—/]\s*|\s+)", string.Empty, RegexOptions.IgnoreCase);
-        cleaned = Regex.Replace(cleaned, $@"(?:\s*[:\|\-–—/]\s*|\s+)(?:\[|\()?\s*{escaped}\s*(?:\]|\))?$", string.Empty, RegexOptions.IgnoreCase);
-        cleaned = cleaned.Trim().Trim(':', '-', '–', '—', '|', '/', ' ');
+        if (cleaned.StartsWith(needle, StringComparison.OrdinalIgnoreCase))
+        {
+            cleaned = cleaned[needle.Length..].Trim().TrimStart(':', '-', '–', '—', '|', '/', ']', ')', ' ');
+        }
+        else if (needle.Length > 2 && (cleaned.StartsWith("[" + needle + "]", StringComparison.OrdinalIgnoreCase)
+                                     || cleaned.StartsWith("(" + needle + ")", StringComparison.OrdinalIgnoreCase)))
+        {
+            cleaned = cleaned[(needle.Length + 2)..].Trim().TrimStart(':', '-', '–', '—', '|', '/', ' ');
+        }
 
+        if (cleaned.EndsWith(needle, StringComparison.OrdinalIgnoreCase))
+        {
+            cleaned = cleaned[..^needle.Length].Trim().TrimEnd(':', '-', '–', '—', '|', '/', '[', '(', ' ');
+        }
+        else if (needle.Length > 2 && (cleaned.EndsWith("[" + needle + "]", StringComparison.OrdinalIgnoreCase)
+                                     || cleaned.EndsWith("(" + needle + ")", StringComparison.OrdinalIgnoreCase)))
+        {
+            cleaned = cleaned[..^(needle.Length + 2)].Trim().TrimEnd(':', '-', '–', '—', '|', '/', ' ');
+        }
+
+        cleaned = cleaned.Trim().Trim(':', '-', '–', '—', '|', '/', ' ');
         return IsMatchingStoryOrSiteTitle(cleaned, storyTitle) ? string.Empty : cleaned;
     }
 
     private static string CleanSubtitle(string? sub, string? storyTitle)
     {
         if (string.IsNullOrWhiteSpace(sub)) return string.Empty;
-        string normalized = Regex.Replace(sub.Trim(), @"\s{2,}", " ");
+        string normalized = CollapseWhitespaceRegex().Replace(sub.Trim(), " ");
         return StripStoryTitleFromText(normalized, storyTitle);
     }
 
@@ -292,6 +318,6 @@ public static partial class SmartChapterNaming
     {
         if (string.IsNullOrWhiteSpace(value)) return string.Empty;
         string trimmed = value.Trim().Trim('[', ']', '(', ')', '{', '}', '"', '\'', '【', '】', '《', '》', ':', '-', '–', '—', '|', '/');
-        return Regex.Replace(trimmed, @"\s+", " ").Trim().ToLowerInvariant();
+        return CollapseWhitespaceRegex().Replace(trimmed, " ").Trim().ToLowerInvariant();
     }
 }

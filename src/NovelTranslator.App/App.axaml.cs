@@ -32,7 +32,10 @@ public partial class App : Application
     {
         RegisterGlobalExceptionHandlers();
         var settings = AppSettings.Load();
-        ApplyTheme(settings.ThemeMode);
+        if (!string.Equals(settings.ThemeMode, "Light", StringComparison.OrdinalIgnoreCase))
+        {
+            ApplyTheme(settings.ThemeMode);
+        }
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {

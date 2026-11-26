@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -19,6 +20,7 @@ public static class CustomFontService
     private const uint SfntOpenTypeCff = 0x4F54544F; // OTTO
     private const uint SfntAppleTrueType = 0x74727565; // true
     private const uint NameTableTag = 0x6E616D65; // name
+    private static readonly ConcurrentDictionary<string, (string Signature, IReadOnlyList<CustomFontInfo> Fonts)> _directoryCache = new(StringComparer.OrdinalIgnoreCase);
 
     public static string GetFontsDirectory()
     {
@@ -33,20 +35,43 @@ public static class CustomFontService
             || ext.Equals(".otf", StringComparison.OrdinalIgnoreCase);
     }
 
+    private static string BuildDirectorySignature(IReadOnlyList<FileInfo> files)
+    {
+        if (files.Count == 0) return string.Empty;
+        var sb = new StringBuilder(files.Count * 40);
+        for (int i = 0; i < files.Count; i++)
+        {
+            var fi = files[i];
+            sb.Append(fi.Name).Append('|').Append(fi.Length).Append('|').Append(fi.LastWriteTimeUtc.Ticks).Append(';');
+        }
+        return sb.ToString();
+    }
+
     public static IReadOnlyList<CustomFontInfo> GetCustomFonts(string? fontsDirectory = null)
     {
-        string dir = fontsDirectory ?? GetFontsDirectory();
+        string dir = Path.GetFullPath(fontsDirectory ?? GetFontsDirectory());
         if (!Directory.Exists(dir))
         {
+            _directoryCache.TryRemove(dir, out _);
             return Array.Empty<CustomFontInfo>();
         }
 
-        var grouped = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        foreach (string filePath in Directory.EnumerateFiles(dir)
-                     .Where(IsSupportedFontExtension)
-                     .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+        var fontFiles = new DirectoryInfo(dir)
+            .EnumerateFiles()
+            .Where(fi => IsSupportedFontExtension(fi.Name))
+            .OrderBy(fi => fi.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        string signature = BuildDirectorySignature(fontFiles);
+        if (_directoryCache.TryGetValue(dir, out var cached) && string.Equals(cached.Signature, signature, StringComparison.Ordinal))
         {
-            if (!TryReadFontFamilyName(filePath, out string? familyName) || string.IsNullOrWhiteSpace(familyName))
+            return cached.Fonts;
+        }
+
+        var grouped = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var fi in fontFiles)
+        {
+            if (!TryReadFontFamilyName(fi.FullName, out string? familyName) || string.IsNullOrWhiteSpace(familyName))
             {
                 continue;
             }
@@ -56,13 +81,17 @@ public static class CustomFontService
                 list = new List<string>();
                 grouped[familyName] = list;
             }
-            list.Add(filePath);
+            list.Add(fi.FullName);
         }
 
-        return grouped
+        IReadOnlyList<CustomFontInfo> result = grouped
             .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
             .Select(kv => new CustomFontInfo(kv.Key, kv.Value.AsReadOnly()))
-            .ToList();
+            .ToList()
+            .AsReadOnly();
+
+        _directoryCache[dir] = (signature, result);
+        return result;
     }
 
     public static void SyncFontList(IList<string> target, IReadOnlyList<string> updated)
@@ -109,7 +138,7 @@ public static class CustomFontService
             throw new InvalidDataException("ไฟล์ที่เลือกไม่ใช่ฟอนต์ .ttf/.otf ที่ถูกต้อง หรือไม่สามารถอ่านชื่อฟอนต์ได้");
         }
 
-        string dir = fontsDirectory ?? GetFontsDirectory();
+        string dir = Path.GetFullPath(fontsDirectory ?? GetFontsDirectory());
         Directory.CreateDirectory(dir);
 
         string safeFileName = Path.GetFileName(sourceFilePath);
@@ -121,11 +150,37 @@ public static class CustomFontService
         string destPath = Path.Combine(dir, safeFileName);
         if (!string.Equals(Path.GetFullPath(sourceFilePath), Path.GetFullPath(destPath), StringComparison.OrdinalIgnoreCase))
         {
-            string tempPath = destPath + ".tmp";
-            File.Copy(sourceFilePath, tempPath, overwrite: true);
-            File.Move(tempPath, destPath, overwrite: true);
+            if (File.Exists(destPath) &&
+                TryReadFontFamilyName(destPath, out string? existingFamily) &&
+                !string.Equals(existingFamily, familyName, StringComparison.OrdinalIgnoreCase))
+            {
+                string baseName = Path.GetFileNameWithoutExtension(safeFileName);
+                string ext = Path.GetExtension(safeFileName);
+                int suffix = 2;
+                do
+                {
+                    destPath = Path.Combine(dir, $"{baseName}_{suffix}{ext}");
+                    suffix++;
+                }
+                while (File.Exists(destPath) &&
+                       TryReadFontFamilyName(destPath, out string? conflictFamily) &&
+                       !string.Equals(conflictFamily, familyName, StringComparison.OrdinalIgnoreCase));
+            }
+
+            string tempPath = $"{destPath}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.Copy(sourceFilePath, tempPath, overwrite: true);
+                File.Move(tempPath, destPath, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                throw;
+            }
         }
 
+        _directoryCache.TryRemove(dir, out _);
         return (familyName, destPath);
     }
 
@@ -133,18 +188,34 @@ public static class CustomFontService
     {
         if (string.IsNullOrWhiteSpace(familyName)) return 0;
 
-        string dir = fontsDirectory ?? GetFontsDirectory();
+        string dir = Path.GetFullPath(fontsDirectory ?? GetFontsDirectory());
         if (!Directory.Exists(dir)) return 0;
 
         int deleted = 0;
-        foreach (string filePath in Directory.EnumerateFiles(dir).Where(IsSupportedFontExtension).ToList())
+        try
         {
-            if (TryReadFontFamilyName(filePath, out string? parsedName) &&
-                string.Equals(parsedName, familyName, StringComparison.OrdinalIgnoreCase))
+            foreach (string filePath in Directory.EnumerateFiles(dir).Where(IsSupportedFontExtension).ToList())
             {
-                File.Delete(filePath);
-                deleted++;
+                if (TryReadFontFamilyName(filePath, out string? parsedName) &&
+                    string.Equals(parsedName, familyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        File.Delete(filePath);
+                        deleted++;
+                    }
+                    catch (IOException)
+                    {
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                    }
+                }
             }
+        }
+        finally
+        {
+            _directoryCache.TryRemove(dir, out _);
         }
         return deleted;
     }
@@ -234,7 +305,7 @@ public static class CustomFontService
             {
                 stream.Position = nameTableOffset + 6L + i * 12L;
                 ushort platformId = ReadUInt16BE(br);
-                ReadUInt16BE(br); // encodingId
+                ushort encodingId = ReadUInt16BE(br);
                 ushort languageId = ReadUInt16BE(br);
                 ushort nameId = ReadUInt16BE(br);
                 ushort strLen = ReadUInt16BE(br);
@@ -255,7 +326,7 @@ public static class CustomFontService
                 byte[] bytes = br.ReadBytes(strLen);
                 if (bytes.Length != strLen) continue;
 
-                string? decoded = DecodeNameString(platformId, bytes);
+                string? decoded = DecodeNameString(platformId, encodingId, bytes);
                 if (string.IsNullOrWhiteSpace(decoded)) continue;
 
                 int score = (nameId == 16 ? 100 : 50)
@@ -279,12 +350,13 @@ public static class CustomFontService
         }
     }
 
-    private static string? DecodeNameString(ushort platformId, byte[] bytes)
+    private static string? DecodeNameString(ushort platformId, ushort encodingId, byte[] bytes)
     {
-        string raw = platformId switch
+        string raw = (platformId, encodingId) switch
         {
-            3 or 0 => Encoding.BigEndianUnicode.GetString(bytes),
-            1 => Encoding.Latin1.GetString(bytes),
+            (0, _) => Encoding.BigEndianUnicode.GetString(bytes),
+            (3, 0 or 1 or 10) => Encoding.BigEndianUnicode.GetString(bytes),
+            (1, 0) => Encoding.Latin1.GetString(bytes),
             _ => string.Empty
         };
 

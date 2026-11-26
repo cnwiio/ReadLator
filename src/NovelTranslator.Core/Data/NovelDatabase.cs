@@ -191,6 +191,27 @@ public class NovelDatabase
             rebuildCmd.ExecuteNonQuery();
         }
 
+        // #131: ล้างคำศัพท์ซ้ำซ้อนและสร้าง Unique Index แบบไม่สนตัวพิมพ์เล็ก-ใหญ่
+        using (var glossaryIdxCmd = conn.CreateCommand())
+        {
+            glossaryIdxCmd.Transaction = tx;
+            glossaryIdxCmd.CommandText = @"
+                UPDATE GlossaryEntries
+                SET SourceTerm = TRIM(SourceTerm)
+                WHERE SourceTerm != TRIM(SourceTerm);
+
+                DELETE FROM GlossaryEntries
+                WHERE Id NOT IN (
+                    SELECT MIN(Id)
+                    FROM GlossaryEntries
+                    GROUP BY StoryId, LOWER(SourceTerm)
+                );
+
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_glossary_unique
+                ON GlossaryEntries(StoryId, SourceTerm COLLATE NOCASE);";
+            glossaryIdxCmd.ExecuteNonQuery();
+        }
+
         tx.Commit();
     }
 

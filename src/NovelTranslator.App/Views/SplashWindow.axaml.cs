@@ -1,6 +1,7 @@
 using System.Reflection;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 
 namespace NovelTranslator.App.Views;
 
@@ -15,11 +16,21 @@ public partial class SplashWindow : Window
 
     public void SetStatus(string message)
     {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => SetStatus(message));
+            return;
+        }
         StatusText.Text = message;
     }
 
     public void ShowError(string message)
     {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => ShowError(message));
+            return;
+        }
         LoadingPanel.IsVisible = false;
         ErrorText.Text = message;
         ErrorPanel.IsVisible = true;

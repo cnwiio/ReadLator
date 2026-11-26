@@ -24,21 +24,6 @@
         <Style Selector="ScrollViewer">
             <Setter Property="AllowAutoHide" Value="True" />
         </Style>
-        <Style Selector="ScrollBar">
-            <Setter Property="Opacity" Value="0" />
-            <Setter Property="Transitions">
-                <Transitions>
-                    <DoubleTransition Property="Opacity" Duration="0:0:0.2" />
-                </Transitions>
-            </Setter>
-        </Style>
-        <Style Selector="ScrollBar:pointerover">
-            <Setter Property="Opacity" Value="1" />
-        </Style>
-        <Style Selector="ScrollBar:disabled">
-            <Setter Property="Opacity" Value="0" />
-            <Setter Property="IsHitTestVisible" Value="False" />
-        </Style>
         <Style Selector="Window">
             <Setter Property="Background" Value="{DynamicResource MainBgBrush}" />
             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
