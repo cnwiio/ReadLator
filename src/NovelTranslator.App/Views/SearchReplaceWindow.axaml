@@ -3,6 +3,7 @@
         xmlns:vm="using:NovelTranslator.App.ViewModels"
         x:Class="NovelTranslator.App.Views.SearchReplaceWindow"
         x:DataType="vm:SearchReplaceViewModel"
+        Icon="/Assets/avalonia-logo.ico"
         Title="ค้นหาและแทนที่คำแปล"
         Width="700" Height="570"
         CanResize="False"

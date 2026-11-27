@@ -5,6 +5,7 @@
         xmlns:settings="using:NovelTranslator.Core.Settings"
         x:Class="NovelTranslator.App.Views.SettingsWindow"
         x:DataType="vm:SettingsViewModel"
+        Icon="/Assets/avalonia-logo.ico"
         Title="การตั้งค่า (Settings)"
         Width="860" Height="720"
         CanResize="False"

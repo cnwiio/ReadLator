@@ -4,6 +4,7 @@
         xmlns:models="using:NovelTranslator.Core.Models"
         x:Class="NovelTranslator.App.Views.GlossaryWindow"
         x:DataType="vm:GlossaryViewModel"
+        Icon="/Assets/avalonia-logo.ico"
         Title="พจนานุกรมศัพท์เฉพาะ (Glossary)"
         Width="880" Height="650"
         CanResize="False"
