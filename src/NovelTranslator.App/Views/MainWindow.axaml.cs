@@ -568,6 +568,7 @@ public partial class MainWindow : Window
                 {
                     "html" => "Web Reader HTML (.html)",
                     "epub" => "EPUB E-Book (.epub)",
+                    "md" => "Markdown (.md)",
                     "db" => "SQLite Database (.db)",
                     _ => "Text / Data Files"
                 };
@@ -1097,24 +1098,37 @@ public partial class MainWindow : Window
     {
         if (sender is not ContextMenu menu || ViewModel == null) return;
 
+        bool isSummary = ViewModel.IsSummaryModeVisible;
+        bool isBusy = ViewModel.IsAnyAiBusy;
+
         foreach (var mi in menu.Items.OfType<MenuItem>())
         {
             switch (mi.Tag as string)
             {
                 case "InsertBefore":
                 case "InsertAfter":
-                    mi.IsEnabled = !ViewModel.IsTranslating;
+                case "Rename":
+                    mi.IsEnabled = !isBusy;
                     break;
                 case "Translate":
+                    mi.IsVisible = !isSummary;
                     mi.Header = ViewModel.TranslateButtonText;
-                    mi.IsEnabled = !ViewModel.IsTranslating;
+                    mi.IsEnabled = !isBusy;
                     break;
                 case "Retranslate":
+                    mi.IsVisible = !isSummary;
                     mi.Header = ViewModel.RetranslateMenuText;
-                    mi.IsEnabled = !ViewModel.IsTranslating;
+                    mi.IsEnabled = !isBusy;
                     break;
-                case "Rename":
-                    mi.IsEnabled = !ViewModel.IsTranslating;
+                case "Summarize":
+                    mi.IsVisible = isSummary;
+                    mi.Header = ViewModel.Summary.SummarizeButtonText;
+                    mi.IsEnabled = !isBusy;
+                    break;
+                case "Resummarize":
+                    mi.IsVisible = isSummary;
+                    mi.Header = ViewModel.Summary.ResummarizeMenuText;
+                    mi.IsEnabled = !isBusy;
                     break;
             }
         }
@@ -1122,7 +1136,7 @@ public partial class MainWindow : Window
 
     private async void OnContextInsertChapterBeforeClicked(object? sender, RoutedEventArgs e)
     {
-        if (ViewModel == null || ViewModel.IsTranslating) return;
+        if (ViewModel == null || ViewModel.IsAnyAiBusy) return;
         try
         {
             var target = sender is MenuItem mi ? mi.DataContext as Chapter : null;
@@ -1136,7 +1150,7 @@ public partial class MainWindow : Window
 
     private async void OnContextInsertChapterAfterClicked(object? sender, RoutedEventArgs e)
     {
-        if (ViewModel == null || ViewModel.IsTranslating) return;
+        if (ViewModel == null || ViewModel.IsAnyAiBusy) return;
         try
         {
             var target = sender is MenuItem mi ? mi.DataContext as Chapter : null;
@@ -1150,7 +1164,7 @@ public partial class MainWindow : Window
 
     private async void OnContextTranslateChapterClicked(object? sender, RoutedEventArgs e)
     {
-        if (ViewModel == null || ViewModel.IsTranslating) return;
+        if (ViewModel == null || ViewModel.IsAnyAiBusy) return;
         try
         {
             EnsureSingleContextTarget(sender);
@@ -1164,7 +1178,7 @@ public partial class MainWindow : Window
 
     private async void OnContextRetranslateChapterClicked(object? sender, RoutedEventArgs e)
     {
-        if (ViewModel == null || ViewModel.IsTranslating) return;
+        if (ViewModel == null || ViewModel.IsAnyAiBusy) return;
         try
         {
             EnsureSingleContextTarget(sender);
@@ -1173,6 +1187,34 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             App.LogUnhandledException("MainWindow.ContextRetranslate", ex);
+        }
+    }
+
+    private async void OnContextSummarizeChapterClicked(object? sender, RoutedEventArgs e)
+    {
+        if (ViewModel == null || ViewModel.IsAnyAiBusy) return;
+        try
+        {
+            EnsureSingleContextTarget(sender);
+            await ViewModel.StartSummarizationAsync();
+        }
+        catch (Exception ex)
+        {
+            App.LogUnhandledException("MainWindow.ContextSummarize", ex);
+        }
+    }
+
+    private async void OnContextResummarizeChapterClicked(object? sender, RoutedEventArgs e)
+    {
+        if (ViewModel == null || ViewModel.IsAnyAiBusy) return;
+        try
+        {
+            EnsureSingleContextTarget(sender);
+            await ViewModel.ResummarizeAsync();
+        }
+        catch (Exception ex)
+        {
+            App.LogUnhandledException("MainWindow.ContextResummarize", ex);
         }
     }
 

@@ -403,6 +403,37 @@
                             </StackPanel>
                         </StackPanel>
                     </Border>
+
+                    <!-- โหมดสรุปเนื้อหา (Summary Mode) -->
+                    <Border Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                            BorderThickness="1" CornerRadius="12" Padding="20">
+                        <StackPanel Spacing="14">
+                            <TextBlock Text="โหมดสรุปเนื้อหา (Summary Mode)" FontSize="15" FontWeight="SemiBold" />
+
+                            <Grid ColumnDefinitions="136, *">
+                                <TextBlock Text="โมเดลสรุปเนื้อหา" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                                <ComboBox Grid.Column="1" IsEditable="True"
+                                          ItemsSource="{Binding AvailableModels}" Text="{Binding SummaryModelName, Mode=TwoWay}"
+                                          LostFocus="OnModelComboBoxLostFocus"
+                                          Height="32" VerticalContentAlignment="Center"
+                                          PlaceholderText="เลือก หรือพิมพ์ชื่อโมเดล (เว้นว่างเพื่อใช้โมเดลหลัก)"
+                                          HorizontalAlignment="Stretch" />
+                            </Grid>
+
+                            <StackPanel Spacing="6">
+                                <Grid ColumnDefinitions="*, Auto">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="คำสั่งระบบสำหรับสรุปเนื้อหา (Custom Summary Prompt)" FontSize="13" FontWeight="Medium" />
+                                        <TextBlock Text="ระบบจะแนบสไตล์สรุป, Glossary และบทสรุปตอนก่อนหน้าให้อัตโนมัติ" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="คืนค่าเริ่มต้น" Command="{Binding ResetSummaryPromptCommand}"
+                                            Height="28" FontSize="12" Padding="12,0" VerticalContentAlignment="Center" VerticalAlignment="Top" />
+                                </Grid>
+                                <TextBox Text="{Binding CustomSummaryPrompt}" AcceptsReturn="True" TextWrapping="Wrap"
+                                         Height="140" Padding="12" FontSize="12" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </ScrollViewer>
         </DataTemplate>

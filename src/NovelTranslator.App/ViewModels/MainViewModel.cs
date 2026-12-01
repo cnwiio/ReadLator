@@ -74,8 +74,10 @@ public partial class MainViewModel : ObservableObject
         HasInFlightSaves ||
         _hasPendingSettingsSave ||
         IsTranslating ||
+        Summary.IsSummarizing ||
         _backgroundGlossaryCts != null ||
-        _activeTranslationTask is { IsCompleted: false };
+        _activeTranslationTask is { IsCompleted: false } ||
+        _activeSummaryTask is { IsCompleted: false };
 
     private Task TrackSaveTask(Task saveTask)
     {
@@ -255,6 +257,7 @@ public partial class MainViewModel : ObservableObject
     public void NotifyChapterSelectionChanged()
     {
         _selectedChaptersCount = FilteredChapters.Count(c => c.IsSelected);
+        Summary.SelectedChaptersCount = _selectedChaptersCount;
         OnPropertyChanged(nameof(SelectedChaptersCount));
         OnPropertyChanged(nameof(TranslateButtonText));
         OnPropertyChanged(nameof(RetranslateMenuText));
@@ -290,6 +293,7 @@ public partial class MainViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(FocusModeButtonText));
         OnPropertyChanged(nameof(ReadingTranslatedText));
+        OnPropertyChanged(nameof(IsWorkspaceVisible));
         UpdateReadingChapterPosition();
     }
 
@@ -601,6 +605,7 @@ public partial class MainViewModel : ObservableObject
         }
         _database = database;
         _repository = new NovelRepository(_database);
+        InitializeSummaryViewModel();
         Editor = new EditorViewModel(_repository);
         Editor.OnParagraphFieldChanged = isSource =>
         {
@@ -796,12 +801,18 @@ public partial class MainViewModel : ObservableObject
         CancelPendingFilterDebounce();
         CancelPendingWordCountDebounce();
         try { _translationCts?.Cancel(); } catch { }
+        try { _summaryCts?.Cancel(); } catch { }
         try { _webImportCts?.Cancel(); } catch (ObjectDisposedException) { }
         CancelBackgroundGlossaryScan();
         var activeTask = _activeTranslationTask;
         if (activeTask != null && !activeTask.IsCompleted)
         {
             try { await Task.WhenAny(activeTask, Task.Delay(3000)); } catch { }
+        }
+        var activeSummaryTask = _activeSummaryTask;
+        if (activeSummaryTask != null && !activeSummaryTask.IsCompleted)
+        {
+            try { await Task.WhenAny(activeSummaryTask, Task.Delay(3000)); } catch { }
         }
         await FlushPendingSaveAsync();
         await FlushPendingSettingsSaveAsync();
@@ -861,6 +872,10 @@ public partial class MainViewModel : ObservableObject
             _settings.MmbScrollSensitivity = fresh.MmbScrollSensitivity;
             _settings.LastSelectedStoryId = fresh.LastSelectedStoryId;
             _settings.LastSelectedChapterId = fresh.LastSelectedChapterId;
+            _settings.LastWorkspaceMode = fresh.LastWorkspaceMode;
+            _settings.DefaultSummaryStyle = fresh.DefaultSummaryStyle;
+            _settings.SummaryModelName = fresh.SummaryModelName;
+            _settings.CustomSummaryPrompt = fresh.CustomSummaryPrompt;
 
             if (!string.IsNullOrWhiteSpace(fresh.ThemeMode) && ThemeMode != fresh.ThemeMode)
             {
@@ -1043,17 +1058,19 @@ public partial class MainViewModel : ObservableObject
             var stories = await _repository.GetAllStoriesAsync();
             if (stories.Count == 0)
             {
-                // สร้างเรื่องเริ่มต้นให้พร้อมใช้งาน
-                var defaultStory = new Story
-                {
-                    Title = "นิยายเรื่องแรกของฉัน",
-                    SourceLang = "English",
-                    TargetLang = "Thai",
-                    StyleNotes = "น้ำเสียงเป็นกันเอง ใช้ ฉัน/เธอ กับตัวเอก"
-                };
-                defaultStory.Id = await _repository.InsertStoryAsync(defaultStory);
-                stories.Add(defaultStory);
+                StoryList.Stories.ReplaceAll(stories);
+                SelectedStory = null;
+                StoryList.IsSummaryMode = false;
+                CurrentScreenMode = AppScreenMode.MainMenu;
+                await RefreshStoryCardsAsync();
+                return;
             }
+
+            var restoredMode = string.Equals(_settings.LastWorkspaceMode, "Summary", StringComparison.OrdinalIgnoreCase)
+                ? AppScreenMode.Summary
+                : AppScreenMode.Translate;
+            StoryList.IsSummaryMode = restoredMode == AppScreenMode.Summary;
+            CurrentScreenMode = restoredMode;
 
             StoryList.Stories.ReplaceAll(stories);
 
@@ -1084,13 +1101,13 @@ public partial class MainViewModel : ObservableObject
 
     partial void OnSelectedStoryChanged(Story? oldValue, Story? newValue)
     {
-        if (!_isRevertingStorySelection && IsTranslating && oldValue != null && !ReferenceEquals(oldValue, newValue))
+        if (!_isRevertingStorySelection && IsAnyAiBusy && oldValue != null && !ReferenceEquals(oldValue, newValue))
         {
             _isRevertingStorySelection = true;
             try
             {
                 SelectedStory = oldValue;
-                SaveStatusText = "กรุณาหยุดการแปลก่อนสลับเรื่อง";
+                SaveStatusText = "กรุณาหยุดการทำงานของ AI ก่อนสลับเรื่อง";
             }
             finally
             {
@@ -1143,6 +1160,14 @@ public partial class MainViewModel : ObservableObject
                         await _repository.UpdateChapterStatusAsync(c.Id, c.Status);
                         if (loadVersion != Volatile.Read(ref _storyLoadVersion) || !ReferenceEquals(SelectedStory, value)) return;
                     }
+                    if (!Summary.IsSummarizing && c.SummaryStatus == SummaryStatus.Summarizing)
+                    {
+                        c.SummaryStatus = c.HasSummaryContentSummary
+                            ? SummaryStatus.Edited
+                            : SummaryStatus.NotSummarized;
+                        await _repository.UpdateChapterSummaryStatusAsync(c.Id, c.SummaryStatus);
+                        if (loadVersion != Volatile.Read(ref _storyLoadVersion) || !ReferenceEquals(SelectedStory, value)) return;
+                    }
                 }
 
                 if (chapters.Count == 0)
@@ -1176,6 +1201,10 @@ public partial class MainViewModel : ObservableObject
                 RefreshFilteredChapters();
                 SelectedChapter = targetChapter;
                 UpdateReadingChapterPosition();
+                if (IsSummaryModeVisible && Summary.IsTimelineView)
+                {
+                    await RefreshSummaryTimelineAsync();
+                }
             }
             catch (Exception ex)
             {
@@ -1248,11 +1277,14 @@ public partial class MainViewModel : ObservableObject
             chapter.OriginalText = full.OriginalText ?? string.Empty;
             chapter.TranslatedText = full.TranslatedText ?? string.Empty;
             chapter.Status = full.Status;
+            chapter.SummaryText = full.SummaryText ?? string.Empty;
+            chapter.SummaryStatus = full.SummaryStatus;
             chapter.UpdatedAt = full.UpdatedAt;
             chapter.HasOriginalContentSummary =
                 !string.IsNullOrWhiteSpace(chapter.OriginalText) &&
                 chapter.OriginalText.Trim() != DefaultPlaceholderText;
             chapter.HasTranslatedContentSummary = !string.IsNullOrWhiteSpace(chapter.TranslatedText);
+            chapter.HasSummaryContentSummary = !string.IsNullOrWhiteSpace(chapter.SummaryText);
             chapter.IsContentLoaded = true;
         }
     }
@@ -1262,7 +1294,8 @@ public partial class MainViewModel : ObservableObject
         ChapterTitleEdit = value.Title ?? string.Empty;
         OriginalText = value.OriginalText ?? string.Empty;
         TranslatedText = value.TranslatedText ?? string.Empty;
-        UpdateChapterStatusDisplay(value.Status);
+        ApplyChapterSummaryToViewModel(value);
+        RefreshCurrentChapterStatusDisplay();
         UpdateWordAndParagraphCounts(OriginalText);
         TranslatedWordCount = Chunker.EstimateWordCount(TranslatedText);
         SaveStatusText = $"บันทึกแล้ว {value.UpdatedAt.ToLocalTime():HH:mm:ss}";
@@ -1321,13 +1354,14 @@ public partial class MainViewModel : ObservableObject
         if (SelectedChapter != null &&
             !ReferenceEquals(SelectedChapter, value) &&
             SelectedChapter.IsContentLoaded &&
-            !IsChapterTranslating(SelectedChapter) &&
+            !IsChapterBusyWithAi(SelectedChapter) &&
             _autoSaveTimer.IsEnabled)
         {
             _autoSaveTimer.Stop();
             var outgoing = SelectedChapter;
             outgoing.OriginalText = OriginalText;
             outgoing.TranslatedText = TranslatedText;
+            outgoing.SummaryText = Summary.SummaryText;
             _ = TrackSaveTask(SaveChapterSnapshotAsync(outgoing, isAutoSave: true));
         }
     }
@@ -1353,7 +1387,10 @@ public partial class MainViewModel : ObservableObject
                     ChapterTitleEdit = value.Title ?? string.Empty;
                     OriginalText = string.Empty;
                     TranslatedText = string.Empty;
-                    UpdateChapterStatusDisplay(value.Status);
+                    Summary.SetSummaryTextSilently(string.Empty);
+                    Summary.CanUseTranslatedSource = value.HasTranslatedContentSummary;
+                    if (!Summary.CanUseTranslatedSource) Summary.SelectedSummarySourceIndex = 0;
+                    RefreshCurrentChapterStatusDisplay();
                     OriginalWordCount = 0;
                     OriginalParagraphCount = 0;
                     TranslatedWordCount = 0;
@@ -1376,6 +1413,9 @@ public partial class MainViewModel : ObservableObject
                 ChapterTitleEdit = string.Empty;
                 OriginalText = string.Empty;
                 TranslatedText = string.Empty;
+                Summary.SetSummaryTextSilently(string.Empty);
+                Summary.CanUseTranslatedSource = false;
+                Summary.SelectedSummarySourceIndex = 0;
                 OriginalWordCount = 0;
                 OriginalParagraphCount = 0;
                 TranslatedWordCount = 0;
@@ -1424,7 +1464,7 @@ public partial class MainViewModel : ObservableObject
             ScheduleWordCountUpdate();
         }
 
-        if (SelectedChapter != null && SelectedChapter.IsContentLoaded && !IsChapterTranslating(SelectedChapter) && SelectedChapter.OriginalText != value)
+        if (SelectedChapter != null && SelectedChapter.IsContentLoaded && !IsChapterBusyWithAi(SelectedChapter) && SelectedChapter.OriginalText != value)
         {
             SelectedChapter.OriginalText = value;
             if (Editor.IsParagraphMode && !Editor.IsUpdatingFromParagraph)
@@ -1438,6 +1478,7 @@ public partial class MainViewModel : ObservableObject
     partial void OnTranslatedTextChanged(string value)
     {
         OnPropertyChanged(nameof(HasTranslatedContent));
+        Summary.CanUseTranslatedSource = !string.IsNullOrWhiteSpace(value);
         if (IsFocusMode)
         {
             OnPropertyChanged(nameof(ReadingTranslatedText));
@@ -2488,9 +2529,9 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     public async Task DeleteStoryAsync()
     {
-        if (IsTranslating)
+        if (IsAnyAiBusy)
         {
-            SaveStatusText = "กรุณาหยุดการแปลก่อนลบเรื่อง";
+            SaveStatusText = "กรุณาหยุดการทำงานของ AI ก่อนลบเรื่อง";
             return;
         }
         if (SelectedStory == null || RequestConfirmDialog == null) return;
@@ -2523,7 +2564,7 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     public async Task CreateChapterAsync()
     {
-        if (IsTranslating || SelectedStory == null) return;
+        if (IsAnyAiBusy || SelectedStory == null) return;
         var story = SelectedStory;
 
         try
@@ -2721,9 +2762,9 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     public async Task DeleteChapterAsync()
     {
-        if (IsTranslating)
+        if (IsAnyAiBusy)
         {
-            SaveStatusText = "กรุณาหยุดการแปลก่อนลบตอน";
+            SaveStatusText = "กรุณาหยุดการทำงานของ AI ก่อนลบตอน";
             return;
         }
         var story = SelectedStory;
@@ -2744,7 +2785,7 @@ public partial class MainViewModel : ObservableObject
         try
         {
             bool ok = await RequestConfirmDialog(prompt);
-            if (!ok || IsTranslating || !ReferenceEquals(SelectedStory, story)) return;
+            if (!ok || IsAnyAiBusy || !ReferenceEquals(SelectedStory, story)) return;
 
             var deleteSet = targets.ToHashSet();
             if (SelectedChapter != null && !deleteSet.Contains(SelectedChapter))
@@ -2789,9 +2830,9 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     public async Task UndoDeleteChapterAsync()
     {
-        if (IsTranslating)
+        if (IsAnyAiBusy)
         {
-            SaveStatusText = "กรุณาหยุดการแปลก่อนกู้คืนตอน";
+            SaveStatusText = "กรุณาหยุดการทำงานของ AI ก่อนกู้คืนตอน";
             return;
         }
         if (_lastDeletedChapters.Count == 0 || SelectedStory == null) return;
@@ -2928,7 +2969,7 @@ public partial class MainViewModel : ObservableObject
     {
         if (SelectedChapter == null) return;
 
-        if (IsChapterTranslating(SelectedChapter))
+        if (IsChapterBusyWithAi(SelectedChapter))
         {
             var translatingChapter = SelectedChapter;
             try
@@ -2957,6 +2998,7 @@ public partial class MainViewModel : ObservableObject
 
         SelectedChapter.OriginalText = OriginalText;
         SelectedChapter.TranslatedText = TranslatedText;
+        SelectedChapter.SummaryText = Summary.SummaryText;
         await SaveChapterSnapshotAsync(SelectedChapter, isAutoSave);
     }
 
@@ -2975,6 +3017,7 @@ public partial class MainViewModel : ObservableObject
         {
             chapter.HasOriginalContentSummary = HasTranslatableContent(chapter);
             chapter.HasTranslatedContentSummary = !string.IsNullOrWhiteSpace(chapter.TranslatedText);
+            chapter.HasSummaryContentSummary = !string.IsNullOrWhiteSpace(chapter.SummaryText);
             await _repository.UpdateChapterAsync(chapter);
 
             if (ReferenceEquals(SelectedChapter, chapter))
@@ -2998,9 +3041,9 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     public async Task ImportTxtFilesAsync()
     {
-        if (IsTranslating)
+        if (IsAnyAiBusy)
         {
-            SaveStatusText = "กรุณาหยุดการแปลก่อนนำเข้าไฟล์";
+            SaveStatusText = "กรุณาหยุดการทำงานของ AI ก่อนนำเข้าไฟล์";
             return;
         }
         var targetStory = SelectedStory;
@@ -3009,7 +3052,7 @@ public partial class MainViewModel : ObservableObject
         try
         {
             var files = await RequestOpenFilesDialog("เลือกไฟล์ .txt ต้นฉบับ");
-            if (files == null || files.Length == 0 || IsTranslating || !ReferenceEquals(SelectedStory, targetStory)) return;
+            if (files == null || files.Length == 0 || IsAnyAiBusy || !ReferenceEquals(SelectedStory, targetStory)) return;
 
             var sortedFiles = files
                 .OrderBy(f => System.Text.RegularExpressions.Regex.Replace(System.IO.Path.GetFileName(f), @"\d+", m => m.Value.PadLeft(10, '0')))
@@ -3727,9 +3770,9 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     public async Task OpenSearchReplaceAsync()
     {
-        if (IsTranslating)
+        if (IsAnyAiBusy)
         {
-            SaveStatusText = "กรุณาหยุดการแปลก่อนค้นหาและแทนที่";
+            SaveStatusText = "กรุณาหยุดการทำงานของ AI ก่อนค้นหาและแทนที่";
             return;
         }
         var story = SelectedStory;
@@ -3827,9 +3870,9 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     public async Task RestoreDatabaseAsync()
     {
-        if (IsTranslating)
+        if (IsAnyAiBusy)
         {
-            SaveStatusText = "กรุณาหยุดการแปลก่อนกู้คืนฐานข้อมูล";
+            SaveStatusText = "กรุณาหยุดการทำงานของ AI ก่อนกู้คืนฐานข้อมูล";
             return;
         }
         if (RequestOpenFilesDialog == null || RequestConfirmDialog == null) return;
@@ -3837,15 +3880,16 @@ public partial class MainViewModel : ObservableObject
         try
         {
             var files = await RequestOpenFilesDialog("เลือกไฟล์ .db เพื่อกู้คืนฐานข้อมูล");
-            if (files == null || files.Length == 0 || IsTranslating) return;
+            if (files == null || files.Length == 0 || IsAnyAiBusy) return;
 
             bool ok = await RequestConfirmDialog("การกู้คืนจะเขียนทับข้อมูลปัจจุบันทั้งหมด คุณต้องการดำเนินการต่อหรือไม่?");
-            if (!ok || IsTranslating) return;
+            if (!ok || IsAnyAiBusy) return;
 
             _autoSaveTimer.Stop();
             CancelPendingFilterDebounce();
             CancelPendingWordCountDebounce();
             CancelBackgroundGlossaryScan();
+            try { _summaryCts?.Cancel(); } catch (ObjectDisposedException) { }
             try { _webImportCts?.Cancel(); } catch (ObjectDisposedException) { }
             StopWifiServer();
             _lastDeletedChapters.Clear();

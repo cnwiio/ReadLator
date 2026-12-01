@@ -44,6 +44,116 @@ public class TextExportImportService
         }
     }
 
+    private static async Task WriteFileAtomicAsync(
+        string filePath,
+        Func<StreamWriter, CancellationToken, Task> writeBodyAsync,
+        CancellationToken cancellationToken)
+    {
+        string tempPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            await using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true))
+            await using (var writer = new StreamWriter(fs, Utf8NoBom))
+            {
+                await writeBodyAsync(writer, cancellationToken).ConfigureAwait(false);
+                await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+            File.Move(tempPath, filePath, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// ส่งออกบทสรุปของตอนเดียวเป็น .txt หรือ .md แบบ Streaming Atomic
+    /// </summary>
+    public static Task ExportChapterSummaryAsync(
+        string filePath,
+        Chapter chapter,
+        bool asMarkdown,
+        CancellationToken cancellationToken = default)
+    {
+        string title = chapter.Title ?? string.Empty;
+        string summary = string.IsNullOrWhiteSpace(chapter.SummaryText)
+            ? (asMarkdown ? "*(ยังไม่มีบทสรุป)*" : "(ยังไม่มีบทสรุป)")
+            : chapter.SummaryText.Trim();
+
+        return WriteFileAtomicAsync(filePath, async (writer, ct) =>
+        {
+            if (asMarkdown)
+            {
+                await writer.WriteLineAsync($"# {title}".AsMemory(), ct);
+                await writer.WriteLineAsync();
+                await writer.WriteLineAsync(summary.AsMemory(), ct);
+            }
+            else
+            {
+                await writer.WriteLineAsync(title.AsMemory(), ct);
+                await writer.WriteLineAsync(new string('=', title.Length).AsMemory(), ct);
+                await writer.WriteLineAsync();
+                await writer.WriteLineAsync(summary.AsMemory(), ct);
+            }
+        }, cancellationToken);
+    }
+
+    /// <summary>
+    /// ส่งออกบทสรุปทั้งเรื่องรวมเป็นไฟล์เดียว (.txt หรือ .md) แบบ Streaming Atomic
+    /// </summary>
+    public static Task ExportStorySummariesAsync(
+        string filePath,
+        Story story,
+        IEnumerable<Chapter> chapters,
+        bool asMarkdown,
+        CancellationToken cancellationToken = default)
+    {
+        string storyTitle = story.Title ?? string.Empty;
+        var ordered = chapters.OrderBy(c => c.Ordinal).ToList();
+
+        return WriteFileAtomicAsync(filePath, async (writer, ct) =>
+        {
+            if (asMarkdown)
+            {
+                await writer.WriteLineAsync($"# {storyTitle} — บทสรุปเนื้อหา".AsMemory(), ct);
+                await writer.WriteLineAsync();
+            }
+            else
+            {
+                string header = $"{storyTitle} — บทสรุปเนื้อหา";
+                await writer.WriteLineAsync(header.AsMemory(), ct);
+                await writer.WriteLineAsync(new string('=', header.Length).AsMemory(), ct);
+                await writer.WriteLineAsync();
+            }
+
+            foreach (var chap in ordered)
+            {
+                ct.ThrowIfCancellationRequested();
+                string chapTitle = chap.Title ?? string.Empty;
+                string summary = string.IsNullOrWhiteSpace(chap.SummaryText)
+                    ? (asMarkdown ? "*(ยังไม่มีบทสรุป)*" : "(ยังไม่มีบทสรุป)")
+                    : chap.SummaryText.Trim();
+
+                if (asMarkdown)
+                {
+                    await writer.WriteLineAsync($"## {chapTitle}".AsMemory(), ct);
+                    await writer.WriteLineAsync();
+                    await writer.WriteLineAsync(summary.AsMemory(), ct);
+                    await writer.WriteLineAsync();
+                }
+                else
+                {
+                    await writer.WriteLineAsync($"--- {chapTitle} ---".AsMemory(), ct);
+                    await writer.WriteLineAsync();
+                    await writer.WriteLineAsync(summary.AsMemory(), ct);
+                    await writer.WriteLineAsync();
+                    await writer.WriteLineAsync();
+                }
+            }
+        }, cancellationToken);
+    }
+
     /// <summary>
     /// ส่งออกทั้งเรื่องรวมเป็นไฟล์เดียว .txt แบบ Streaming Atomic
     /// </summary>

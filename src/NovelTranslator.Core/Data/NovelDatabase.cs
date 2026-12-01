@@ -73,6 +73,8 @@ public class NovelDatabase
                     OriginalText TEXT NOT NULL DEFAULT '',
                     TranslatedText TEXT NOT NULL DEFAULT '',
                     Status INTEGER NOT NULL DEFAULT 0,
+                    SummaryText TEXT NOT NULL DEFAULT '',
+                    SummaryStatus INTEGER NOT NULL DEFAULT 0,
                     UpdatedAt TEXT NOT NULL,
                     FOREIGN KEY (StoryId) REFERENCES Stories(Id) ON DELETE CASCADE
                 );
@@ -103,6 +105,38 @@ public class NovelDatabase
                 CREATE INDEX IF NOT EXISTS idx_chunks_chapter ON ChapterChunks(ChapterId, ChunkIndex);
                 CREATE INDEX IF NOT EXISTS idx_glossary_story ON GlossaryEntries(StoryId);";
             cmd.ExecuteNonQuery();
+        }
+
+        // ตรวจสอบและเพิ่มคอลัมน์ SummaryText / SummaryStatus สำหรับฐานข้อมูลรุ่นเดิม (Idempotent Migration)
+        var chapterColumns = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var colCmd = conn.CreateCommand())
+        {
+            colCmd.Transaction = tx;
+            colCmd.CommandText = "PRAGMA table_info(Chapters);";
+            using var reader = colCmd.ExecuteReader();
+            while (reader.Read())
+            {
+                if (!reader.IsDBNull(1))
+                {
+                    chapterColumns.Add(reader.GetString(1));
+                }
+            }
+        }
+
+        if (!chapterColumns.Contains("SummaryText"))
+        {
+            using var alterCmd = conn.CreateCommand();
+            alterCmd.Transaction = tx;
+            alterCmd.CommandText = "ALTER TABLE Chapters ADD COLUMN SummaryText TEXT NOT NULL DEFAULT '';";
+            alterCmd.ExecuteNonQuery();
+        }
+
+        if (!chapterColumns.Contains("SummaryStatus"))
+        {
+            using var alterCmd = conn.CreateCommand();
+            alterCmd.Transaction = tx;
+            alterCmd.CommandText = "ALTER TABLE Chapters ADD COLUMN SummaryStatus INTEGER NOT NULL DEFAULT 0;";
+            alterCmd.ExecuteNonQuery();
         }
 
         // ตรวจสอบว่าตาราง Chapters_Fts ใช้ External Content (content='Chapters', content_rowid='Id') แล้วหรือยัง

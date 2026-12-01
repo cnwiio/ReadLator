@@ -64,6 +64,20 @@ public class NovelRepository
     public Task DeleteStoryAsync(long id) => RunDbAsync(conn =>
         conn.ExecuteAsync("DELETE FROM Stories WHERE Id = @Id", new { Id = id }));
 
+    public Task<List<StoryCardStats>> GetAllStoryCardStatsAsync() => RunDbAsync(async conn =>
+    {
+        const string sql = @"
+            SELECT StoryId,
+                   COUNT(*) AS TotalChapters,
+                   COALESCE(SUM(CASE WHEN Status IN (2, 3) THEN 1 ELSE 0 END), 0) AS TranslatedChapters,
+                   COALESCE(SUM(CASE WHEN SummaryStatus IN (2, 3) THEN 1 ELSE 0 END), 0) AS SummarizedChapters,
+                   MAX(UpdatedAt) AS LastUpdatedAt
+            FROM Chapters
+            GROUP BY StoryId;";
+        var stats = await conn.QueryAsync<StoryCardStats>(sql);
+        return stats.ToList();
+    });
+
     // ================= Chapters =================
 
     public Task<List<Chapter>> GetChaptersByStoryAsync(long storyId) => RunDbAsync(async conn =>
@@ -80,12 +94,14 @@ public class NovelRepository
         var chapters = await RunDbAsync(async conn =>
         {
             const string sql = @"
-                SELECT Id, StoryId, Ordinal, Title, Status, UpdatedAt,
+                SELECT Id, StoryId, Ordinal, Title, Status, SummaryStatus, UpdatedAt,
                        CASE WHEN OriginalText IS NOT NULL AND TRIM(OriginalText) != ''
                                  AND (@Placeholder = '' OR TRIM(OriginalText) != @Placeholder)
                             THEN 1 ELSE 0 END AS HasOriginalContentSummary,
                        CASE WHEN TranslatedText IS NOT NULL AND TRIM(TranslatedText) != ''
-                            THEN 1 ELSE 0 END AS HasTranslatedContentSummary
+                            THEN 1 ELSE 0 END AS HasTranslatedContentSummary,
+                       CASE WHEN SummaryText IS NOT NULL AND TRIM(SummaryText) != ''
+                            THEN 1 ELSE 0 END AS HasSummaryContentSummary
                 FROM Chapters
                 WHERE StoryId = @StoryId
                 ORDER BY Ordinal ASC";
@@ -122,8 +138,8 @@ public class NovelRepository
     public async Task<long> InsertChapterAsync(Chapter chapter)
     {
         const string sql = @"
-            INSERT INTO Chapters (StoryId, Ordinal, Title, OriginalText, TranslatedText, Status, UpdatedAt)
-            VALUES (@StoryId, @Ordinal, @Title, @OriginalText, @TranslatedText, @Status, @UpdatedAt);
+            INSERT INTO Chapters (StoryId, Ordinal, Title, OriginalText, TranslatedText, Status, SummaryText, SummaryStatus, UpdatedAt)
+            VALUES (@StoryId, @Ordinal, @Title, @OriginalText, @TranslatedText, @Status, @SummaryText, @SummaryStatus, @UpdatedAt);
             SELECT last_insert_rowid();";
         chapter.Id = await RunDbAsync(conn => conn.ExecuteScalarAsync<long>(sql, chapter));
         return chapter.Id;
@@ -135,7 +151,8 @@ public class NovelRepository
         const string sql = @"
             UPDATE Chapters
             SET Title = @Title, Ordinal = @Ordinal, OriginalText = @OriginalText,
-                TranslatedText = @TranslatedText, Status = @Status, UpdatedAt = @UpdatedAt
+                TranslatedText = @TranslatedText, Status = @Status,
+                SummaryText = @SummaryText, SummaryStatus = @SummaryStatus, UpdatedAt = @UpdatedAt
             WHERE Id = @Id";
         return RunDbAsync(conn => conn.ExecuteAsync(sql, chapter));
     }
@@ -147,6 +164,54 @@ public class NovelRepository
             "UPDATE Chapters SET Status = @Status, UpdatedAt = @UpdatedAt WHERE Id = @Id",
             new { Id = chapterId, Status = (int)status, UpdatedAt = now }));
     }
+
+    public Task UpdateChapterSummaryAsync(long chapterId, string summaryText, SummaryStatus status)
+    {
+        DateTime now = DateTime.UtcNow;
+        return RunDbAsync(conn => conn.ExecuteAsync(
+            "UPDATE Chapters SET SummaryText = @SummaryText, SummaryStatus = @SummaryStatus, UpdatedAt = @UpdatedAt WHERE Id = @Id",
+            new { Id = chapterId, SummaryText = summaryText ?? string.Empty, SummaryStatus = (int)status, UpdatedAt = now }));
+    }
+
+    public Task UpdateChapterSummaryStatusAsync(long chapterId, SummaryStatus status)
+    {
+        DateTime now = DateTime.UtcNow;
+        return RunDbAsync(conn => conn.ExecuteAsync(
+            "UPDATE Chapters SET SummaryStatus = @SummaryStatus, UpdatedAt = @UpdatedAt WHERE Id = @Id",
+            new { Id = chapterId, SummaryStatus = (int)status, UpdatedAt = now }));
+    }
+
+    public Task<List<Chapter>> GetPreviousSummarizedChaptersAsync(long storyId, int currentOrdinal, int count = 2)
+    {
+        if (count <= 0) return Task.FromResult(new List<Chapter>());
+        return RunDbAsync(async conn =>
+        {
+            const string sql = @"
+                SELECT Id, StoryId, Ordinal, Title, SummaryText, SummaryStatus, UpdatedAt
+                FROM Chapters
+                WHERE StoryId = @StoryId
+                  AND Ordinal < @CurrentOrdinal
+                  AND SummaryStatus IN (2, 3)
+                  AND SummaryText IS NOT NULL
+                  AND TRIM(SummaryText) != ''
+                ORDER BY Ordinal DESC
+                LIMIT @Count;";
+            var rows = (await conn.QueryAsync<Chapter>(sql, new { StoryId = storyId, CurrentOrdinal = currentOrdinal, Count = count })).ToList();
+            rows.Reverse();
+            return rows;
+        });
+    }
+
+    public Task<List<Chapter>> GetChapterSummariesForTimelineAsync(long storyId) => RunDbAsync(async conn =>
+    {
+        const string sql = @"
+            SELECT Id, StoryId, Ordinal, Title, SummaryText, SummaryStatus, UpdatedAt
+            FROM Chapters
+            WHERE StoryId = @StoryId
+            ORDER BY Ordinal ASC;";
+        var rows = await conn.QueryAsync<Chapter>(sql, new { StoryId = storyId });
+        return rows.ToList();
+    });
 
     public Task UpdateChapterTitleAsync(long chapterId, string title)
     {
@@ -201,8 +266,8 @@ public class NovelRepository
         {
             using var transaction = conn.BeginTransaction(deferred: false);
             const string sql = @"
-                INSERT INTO Chapters (StoryId, Ordinal, Title, OriginalText, TranslatedText, Status, UpdatedAt)
-                VALUES (@StoryId, @Ordinal, @Title, @OriginalText, @TranslatedText, @Status, @UpdatedAt);
+                INSERT INTO Chapters (StoryId, Ordinal, Title, OriginalText, TranslatedText, Status, SummaryText, SummaryStatus, UpdatedAt)
+                VALUES (@StoryId, @Ordinal, @Title, @OriginalText, @TranslatedText, @Status, @SummaryText, @SummaryStatus, @UpdatedAt);
                 SELECT last_insert_rowid();";
             foreach (var chapter in list)
             {
@@ -220,8 +285,8 @@ public class NovelRepository
             using var transaction = conn.BeginTransaction(deferred: false);
 
             const string insertChapterSql = @"
-                INSERT INTO Chapters (StoryId, Ordinal, Title, OriginalText, TranslatedText, Status, UpdatedAt)
-                VALUES (@StoryId, @Ordinal, @Title, @OriginalText, @TranslatedText, @Status, @UpdatedAt);
+                INSERT INTO Chapters (StoryId, Ordinal, Title, OriginalText, TranslatedText, Status, SummaryText, SummaryStatus, UpdatedAt)
+                VALUES (@StoryId, @Ordinal, @Title, @OriginalText, @TranslatedText, @Status, @SummaryText, @SummaryStatus, @UpdatedAt);
                 SELECT last_insert_rowid();";
             long chapterId = await conn.ExecuteScalarAsync<long>(insertChapterSql, chapter, transaction);
 

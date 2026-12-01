@@ -1,0 +1,298 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:NovelTranslator.App.ViewModels"
+             x:Class="NovelTranslator.App.Views.SummaryWorkspaceView"
+             x:DataType="vm:MainViewModel">
+    <Grid RowDefinitions="Auto, *, Auto" Margin="16,12,16,12">
+        <!-- แถบควบคุมหลักของโหมดสรุปเนื้อหา -->
+        <Border Background="{DynamicResource CardBgBrush}" Padding="12,8" CornerRadius="8"
+                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" Margin="0,0,0,12">
+            <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="Auto, *, Auto, Auto, Auto">
+                    <!-- ปุ่มตอนก่อนหน้า / ถัดไป -->
+                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <Button Command="{Binding PreviousChapterCommand}" Width="32" Height="32" Padding="0"
+                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center" ToolTip.Tip="{Binding PrevChapterTooltipText}">
+                            <Path Data="M15,18 L9,12 L15,6" Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.5" Width="12" Height="12" Stretch="Uniform" />
+                        </Button>
+                        <Button Command="{Binding NextChapterCommand}" Width="32" Height="32" Padding="0"
+                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center" ToolTip.Tip="{Binding NextChapterTooltipText}">
+                            <Path Data="M9,18 L15,12 L9,6" Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.5" Width="12" Height="12" Stretch="Uniform" />
+                        </Button>
+                    </StackPanel>
+
+                    <!-- ชื่อตอน + จุดสถานะการสรุป -->
+                    <Grid Grid.Column="1" ColumnDefinitions="*, Auto" Margin="8,0,12,0" VerticalAlignment="Center">
+                        <TextBox Text="{Binding ChapterTitleEdit}" PlaceholderText="ตั้งชื่อตอน"
+                                 FontWeight="Medium" FontSize="14" Height="32" VerticalContentAlignment="Center" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,4,0">
+                            <Ellipse Width="6" Height="6" Fill="{Binding ChapterStatusColor}" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding ChapterStatusText}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- ตัวสลับมุมมอง: รายตอน / Timeline -->
+                    <Border Grid.Column="2" Background="{DynamicResource RaisedBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                            BorderThickness="1" CornerRadius="6" Padding="2" Margin="0,0,8,0" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="2">
+                            <Button Command="{Binding ShowSplitSummaryViewCommand}"
+                                    Content="รายตอน" Height="26" Padding="10,0" FontSize="12"
+                                    VerticalContentAlignment="Center"
+                                    Classes.primary="{Binding Summary.IsSplitView}"
+                                    Classes.ghost="{Binding Summary.IsTimelineView}" />
+                            <Button Command="{Binding ShowTimelineSummaryViewCommand}"
+                                    Content="Timeline" Height="26" Padding="10,0" FontSize="12"
+                                    VerticalContentAlignment="Center"
+                                    Classes.primary="{Binding Summary.IsTimelineView}"
+                                    Classes.ghost="{Binding Summary.IsSplitView}" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- ตัวเลือกสไตล์บทสรุป -->
+                    <ComboBox Grid.Column="3"
+                              SelectedIndex="{Binding Summary.SelectedSummaryStyleIndex}"
+                              IsEnabled="{Binding !IsAnyAiBusy}"
+                              Height="32" Width="150" FontSize="12" Margin="0,0,8,0"
+                              VerticalAlignment="Center"
+                              ToolTip.Tip="เลือกรูปแบบบทสรุปที่ AI จะเขียน">
+                        <ComboBoxItem Content="กระชับ (Bullet)" />
+                        <ComboBoxItem Content="เล่าเรื่องย่อ" />
+                        <ComboBoxItem Content="ละเอียด" />
+                    </ComboBox>
+
+                    <!-- ปุ่มสรุปหลัก + เมนูย่อย -->
+                    <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <Button Classes="primary" Command="{Binding StartSummarizationCommand}"
+                                IsEnabled="{Binding !IsAnyAiBusy}" Height="32" Padding="14,0"
+                                VerticalContentAlignment="Center"
+                                ToolTip.Tip="ให้ AI สรุปเนื้อหาของตอนปัจจุบัน (หรือตอนที่เลือกหลายตอน)">
+                            <TextBlock Text="{Binding Summary.SummarizeButtonText}" FontWeight="Medium" VerticalAlignment="Center" />
+                        </Button>
+
+                        <Button Width="32" Height="32" Padding="0"
+                                IsEnabled="{Binding !IsAnyAiBusy}"
+                                HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                ToolTip.Tip="ตัวเลือกการสรุปเพิ่มเติม">
+                            <Viewbox Width="14" Height="14">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M6,9 L12,15 L18,9" Stroke="{DynamicResource TextSecondaryBrush}"
+                                          StrokeThickness="1.75" StrokeLineCap="Round" StrokeJoin="Round" />
+                                </Canvas>
+                            </Viewbox>
+                            <Button.Flyout>
+                                <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                    <MenuItem Header="สรุปทุกตอนที่ยังไม่สรุป" Command="{Binding SummarizeAllRemainingCommand}" />
+                                    <MenuItem Header="{Binding Summary.ResummarizeMenuText}" Command="{Binding ResummarizeCommand}" />
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+
+                <!-- แถบความคืบหน้าการสรุปและข้อผิดพลาด -->
+                <StackPanel Spacing="6" IsVisible="{Binding Summary.ProgressText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                    <Grid ColumnDefinitions="*, Auto">
+                        <TextBlock Text="{Binding Summary.ProgressText}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" IsVisible="{Binding Summary.HasError}">
+                            <Button Content="คัดลอกข้อผิดพลาด" Command="{Binding CopySummaryErrorDetailsCommand}" Height="24" FontSize="11" Padding="8,0" />
+                            <Button Content="ดูรายละเอียด" Command="{Binding ShowSummaryErrorDialogCommand}" Height="24" FontSize="11" Padding="8,0" />
+                        </StackPanel>
+                    </Grid>
+                    <Grid ColumnDefinitions="*, Auto" IsVisible="{Binding Summary.IsSummarizing}">
+                        <ProgressBar Grid.Column="0" Minimum="0" Maximum="100" Value="{Binding Summary.ProgressPercentage}"
+                                     IsIndeterminate="{Binding Summary.IsProgressIndeterminate}"
+                                     Height="4" Foreground="#10B981" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" Classes="danger" Content="หยุด" Command="{Binding StopSummarizationCommand}"
+                                Height="24" FontSize="11" Padding="8,0" Margin="8,0,0,0" VerticalAlignment="Center"
+                                ToolTip.Tip="หยุดการสรุปเนื้อหา" />
+                    </Grid>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- พื้นที่ทำงาน: มุมมองรายตอน (2 ฝั่ง) หรือ มุมมอง Timeline -->
+        <Grid Grid.Row="1">
+            <!-- มุมมองรายตอน 2 ฝั่ง -->
+            <Grid RowDefinitions="Auto, *" IsVisible="{Binding Summary.IsSplitView}">
+                <!-- แถบเครื่องมือย่อย -->
+                <Grid Height="32" Margin="0,0,0,8">
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left" VerticalAlignment="Center">
+                        <TextBlock Text="แหล่งเนื้อหา:" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                        <ComboBox SelectedIndex="{Binding Summary.SelectedSummarySourceIndex}"
+                                  IsEnabled="{Binding Summary.CanUseTranslatedSource}"
+                                  Height="28" Width="150" FontSize="12"
+                                  ToolTip.Tip="ใช้เนื้อหาต้นฉบับ หรือสลับใช้คำแปลที่มีอยู่แล้วมาสรุป">
+                            <ComboBoxItem Content="ต้นฉบับที่แปะ" />
+                            <ComboBoxItem Content="คำแปลภาษาไทย" />
+                        </ComboBox>
+                        <Button Content="นำเข้าจาก URL" Command="{Binding ImportFromUrlCommand}"
+                                Classes="ghost" Height="28" Padding="8,0" FontSize="12"
+                                VerticalContentAlignment="Center" />
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button Content="คัดลอกบทสรุป" Command="{Binding CopyCurrentSummaryCommand}"
+                                IsEnabled="{Binding Summary.HasSummaryContent}"
+                                Height="28" FontSize="12" Padding="10,0" VerticalContentAlignment="Center" />
+                        <Button Height="28" FontSize="12" Padding="10,0" VerticalContentAlignment="Center">
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <TextBlock Text="ส่งออกบทสรุป" VerticalAlignment="Center" />
+                                <Path Data="M6,9 L12,15 L18,9" Stroke="{DynamicResource TextSecondaryBrush}"
+                                      StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round"
+                                      Width="10" Height="10" Stretch="Uniform" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <Button.Flyout>
+                                <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                    <MenuItem Header="ส่งออกตอนนี้ (.md)" Command="{Binding ExportCurrentSummaryCommand}" CommandParameter="md" />
+                                    <MenuItem Header="ส่งออกตอนนี้ (.txt)" Command="{Binding ExportCurrentSummaryCommand}" CommandParameter="txt" />
+                                    <Separator />
+                                    <MenuItem Header="ส่งออกทั้งเรื่อง (.md)" Command="{Binding ExportStorySummariesCommand}" CommandParameter="md" />
+                                    <MenuItem Header="ส่งออกทั้งเรื่อง (.txt)" Command="{Binding ExportStorySummariesCommand}" CommandParameter="txt" />
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+
+                <!-- แผงซ้าย-ขวา -->
+                <Grid Grid.Row="1" RowDefinitions="Auto, *" ColumnDefinitions="*, 12, *">
+                    <TextBlock Grid.Row="0" Grid.Column="0"
+                               Text="{Binding Summary.SourcePaneHeaderText}"
+                               FontSize="12" FontWeight="Medium"
+                               Foreground="{DynamicResource TextMutedBrush}"
+                               Height="20" Margin="4,0,0,4" VerticalAlignment="Center" />
+                    <TextBlock Grid.Row="0" Grid.Column="2"
+                               Text="บทสรุปเนื้อหา (แก้ไขได้)"
+                               FontSize="12" FontWeight="Medium"
+                               Foreground="{DynamicResource TextMutedBrush}"
+                               Height="20" Margin="4,0,0,4" VerticalAlignment="Center" />
+
+                    <!-- ช่องซ้าย: ต้นฉบับที่แปะ (แก้ไขได้) -->
+                    <TextBox Grid.Row="1" Grid.Column="0"
+                             Text="{Binding OriginalText, Mode=TwoWay}"
+                             IsVisible="{Binding !Summary.IsUsingTranslatedSource}"
+                             FontFamily="{Binding EditorFontFamilyObject}"
+                             FontSize="{Binding EditorFontSize}"
+                             LineHeight="{Binding EditorLineHeight}"
+                             Padding="20"
+                             Background="{DynamicResource EditorBgBrush}"
+                             BorderBrush="{DynamicResource BorderSubtleBrush}"
+                             CornerRadius="8" AcceptsReturn="True" TextWrapping="Wrap"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+
+                    <!-- ช่องซ้าย: คำแปล (กรณีสลับแหล่งสรุปเป็นคำแปล) -->
+                    <TextBox Grid.Row="1" Grid.Column="0"
+                             Text="{Binding TranslatedText, Mode=OneWay}"
+                             IsReadOnly="True"
+                             IsVisible="{Binding Summary.IsUsingTranslatedSource}"
+                             FontFamily="{Binding EditorFontFamilyObject}"
+                             FontSize="{Binding EditorFontSize}"
+                             LineHeight="{Binding EditorLineHeight}"
+                             Padding="20"
+                             Background="{DynamicResource EditorBgBrush}"
+                             BorderBrush="{DynamicResource BorderSubtleBrush}"
+                             CornerRadius="8" AcceptsReturn="True" TextWrapping="Wrap"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+
+                    <GridSplitter Grid.Row="1" Grid.Column="1" Width="12" HorizontalAlignment="Stretch" Background="Transparent" />
+
+                    <!-- ช่องขวา: บทสรุปจาก AI (แก้ไขได้ + สตรีมสด) -->
+                    <TextBox Grid.Row="1" Grid.Column="2"
+                             Text="{Binding Summary.SummaryText, Mode=TwoWay}"
+                             PlaceholderText="แปะเนื้อหานิยายทางซ้าย แล้วกด 'สรุปตอนนี้' เพื่อให้ AI สรุปเนื้อหา..."
+                             FontFamily="{Binding EditorFontFamilyObject}"
+                             FontSize="{Binding EditorFontSize}"
+                             LineHeight="{Binding EditorLineHeight}"
+                             Padding="20"
+                             Background="{DynamicResource EditorBgBrush}"
+                             BorderBrush="{DynamicResource BorderSubtleBrush}"
+                             CornerRadius="8" AcceptsReturn="True" TextWrapping="Wrap"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+                </Grid>
+            </Grid>
+
+            <!-- มุมมอง Timeline อ่านบทสรุปรวมต่อเนื่องตั้งแต่ตอน 1 -->
+            <Grid RowDefinitions="Auto, *" IsVisible="{Binding Summary.IsTimelineView}">
+                <Grid Height="32" Margin="0,0,0,10">
+                    <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Left" VerticalAlignment="Center">
+                        <CheckBox Content="ซ่อนตอนที่ยังไม่สรุป"
+                                  IsChecked="{Binding Summary.HideUnsummarizedInTimeline}"
+                                  FontSize="12" VerticalAlignment="Center" />
+                        <Button Content="รีเฟรช" Command="{Binding RefreshSummaryTimelineCommand}"
+                                Classes="ghost" Height="28" Padding="10,0" FontSize="12" VerticalContentAlignment="Center" />
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button Content="ส่งออกทั้งหมด (.md)" Command="{Binding ExportStorySummariesCommand}" CommandParameter="md"
+                                Height="28" FontSize="12" Padding="10,0" VerticalContentAlignment="Center" />
+                        <Button Content="ส่งออกทั้งหมด (.txt)" Command="{Binding ExportStorySummariesCommand}" CommandParameter="txt"
+                                Height="28" FontSize="12" Padding="10,0" VerticalContentAlignment="Center" />
+                    </StackPanel>
+                </Grid>
+
+                <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                    <ItemsControl ItemsSource="{Binding Summary.TimelineItems}" MaxWidth="860" HorizontalAlignment="Center" Margin="0,4,0,24">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:SummaryTimelineItemViewModel">
+                                <Border Background="{DynamicResource CardBgBrush}"
+                                        BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                        BorderThickness="1" CornerRadius="10" Padding="20" Margin="0,0,0,14">
+                                    <StackPanel Spacing="10">
+                                        <Grid ColumnDefinitions="*, Auto">
+                                            <Button Classes="ghost" Padding="0" HorizontalAlignment="Left"
+                                                    Command="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).JumpToTimelineChapterCommand}"
+                                                    CommandParameter="{Binding}"
+                                                    ToolTip.Tip="คลิกเพื่อเปิดแก้ไขตอนนี้">
+                                                <TextBlock Text="{Binding Title}"
+                                                           FontSize="16" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource TextPrimaryBrush}" />
+                                            </Button>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <Ellipse Width="6" Height="6" Fill="{Binding StatusBadgeColor}" VerticalAlignment="Center" />
+                                                <TextBlock Text="{Binding StatusBadgeText}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <SelectableTextBlock Text="{Binding DisplaySummaryText}"
+                                                             FontFamily="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).EditorFontFamilyObject}"
+                                                             FontSize="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).EditorFontSize}"
+                                                             LineHeight="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).EditorLineHeight}"
+                                                             TextWrapping="Wrap"
+                                                             Foreground="{DynamicResource TextPrimaryBrush}" />
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </Grid>
+        </Grid>
+
+        <!-- แถบสถานะด้านล่าง -->
+        <Border Grid.Row="2" Margin="0,12,0,0" Padding="12,6" Background="{DynamicResource CardBgBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="8">
+            <Grid ColumnDefinitions="*, Auto">
+                <StackPanel Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding OriginalWordCount, StringFormat='ต้นฉบับ {0:N0} คำ'}" Foreground="{DynamicResource TextMutedBrush}" FontSize="12" />
+                    <TextBlock Text="{Binding Summary.SummaryWordCount, StringFormat='บทสรุป {0:N0} คำ'}" Foreground="{DynamicResource TextMutedBrush}" FontSize="12" />
+                    <TextBlock Text="{Binding StoryProgressText}" Foreground="{DynamicResource TextMutedBrush}" FontSize="12" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Ellipse Width="6" Height="6" Fill="{Binding SaveStateColor}" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding SaveStatusText}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,4,0" />
+                    <Button Command="{Binding SaveCurrentChapterCommand}"
+                            Classes="ghost" Width="28" Height="28" Padding="0"
+                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                            ToolTip.Tip="{Binding SaveTooltipText}">
+                        <Path Data="M17,3 H5 C3.89,3 3,3.9 3,5 V19 C3,20.1 3.89,21 5,21 H19 C20.1,21 21,20.1 21,19 V7 L17,3 Z M12,19 C10.34,19 9,17.66 9,16 C9,14.34 10.34,13 12,13 C13.66,13 15,14.34 15,16 C15,17.66 13.66,19 12,19 Z M6,8 V5 H15 V8 H6 Z"
+                              Fill="{DynamicResource TextSecondaryBrush}" Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

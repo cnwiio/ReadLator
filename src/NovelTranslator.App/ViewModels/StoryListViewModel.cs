@@ -43,6 +43,8 @@ public partial class StoryListViewModel : ObservableObject
     [ObservableProperty]
     private double _storyProgressPercentage;
 
+    public bool IsSummaryMode { get; set; }
+
     private int _cachedTotalCount;
     private int _cachedDoneCount;
 
@@ -54,6 +56,17 @@ public partial class StoryListViewModel : ObservableObject
             !(c.Title ?? string.Empty).Contains(q, StringComparison.OrdinalIgnoreCase))
         {
             return false;
+        }
+
+        if (IsSummaryMode)
+        {
+            return ChapterStatusFilterIndex switch
+            {
+                1 => c.SummaryStatus == SummaryStatus.NotSummarized,
+                2 => c.SummaryStatus == SummaryStatus.Summarized,
+                3 => c.SummaryStatus == SummaryStatus.Edited,
+                _ => true
+            };
         }
 
         return ChapterStatusFilterIndex switch
@@ -75,13 +88,26 @@ public partial class StoryListViewModel : ObservableObject
             matches = matches.Where(c => (c.Title ?? string.Empty).Contains(q, StringComparison.OrdinalIgnoreCase));
         }
 
-        matches = ChapterStatusFilterIndex switch
+        if (IsSummaryMode)
         {
-            1 => matches.Where(c => c.Status == ChapterStatus.NotTranslated),
-            2 => matches.Where(c => c.Status == ChapterStatus.Translated),
-            3 => matches.Where(c => c.Status == ChapterStatus.Edited),
-            _ => matches
-        };
+            matches = ChapterStatusFilterIndex switch
+            {
+                1 => matches.Where(c => c.SummaryStatus == SummaryStatus.NotSummarized),
+                2 => matches.Where(c => c.SummaryStatus == SummaryStatus.Summarized),
+                3 => matches.Where(c => c.SummaryStatus == SummaryStatus.Edited),
+                _ => matches
+            };
+        }
+        else
+        {
+            matches = ChapterStatusFilterIndex switch
+            {
+                1 => matches.Where(c => c.Status == ChapterStatus.NotTranslated),
+                2 => matches.Where(c => c.Status == ChapterStatus.Translated),
+                3 => matches.Where(c => c.Status == ChapterStatus.Edited),
+                _ => matches
+            };
+        }
 
         FilteredChapters.ReplaceAll(matches.ToList());
         UpdateStoryProgress();
@@ -99,12 +125,20 @@ public partial class StoryListViewModel : ObservableObject
             return;
         }
 
-        _cachedDoneCount = Chapters.Count(c => c.Status is ChapterStatus.Translated or ChapterStatus.Edited);
+        _cachedDoneCount = IsSummaryMode
+            ? Chapters.Count(c => c.SummaryStatus is SummaryStatus.Summarized or SummaryStatus.Edited)
+            : Chapters.Count(c => c.Status is ChapterStatus.Translated or ChapterStatus.Edited);
         ApplyStoryProgressValues(_cachedDoneCount, total);
     }
 
     public void UpdateStoryProgressForStatusTransition(ChapterStatus previousStatus, ChapterStatus newStatus)
     {
+        if (IsSummaryMode)
+        {
+            UpdateStoryProgress();
+            return;
+        }
+
         int total = Chapters.Count;
         if (_cachedTotalCount != total || total == 0)
         {
@@ -127,6 +161,8 @@ public partial class StoryListViewModel : ObservableObject
     {
         double pct = Math.Round((double)done / total * 100, 0);
         StoryProgressPercentage = pct;
-        StoryProgressText = $"แปลแล้ว {done} / {total} ตอน ({pct:0}%)";
+        StoryProgressText = IsSummaryMode
+            ? $"สรุปแล้ว {done} / {total} ตอน ({pct:0}%)"
+            : $"แปลแล้ว {done} / {total} ตอน ({pct:0}%)";
     }
 }

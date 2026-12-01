@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using NovelTranslator.Core.Models;
 
 namespace NovelTranslator.Core.Settings;
 
@@ -179,6 +180,10 @@ public class AppSettings
     public ShortkeysSettings Shortkeys { get; set; } = new();
     public long? LastSelectedStoryId { get; set; }
     public long? LastSelectedChapterId { get; set; }
+    public string LastWorkspaceMode { get; set; } = "Translate";
+    public SummaryStyle DefaultSummaryStyle { get; set; } = SummaryStyle.ConciseBullet;
+    public string SummaryModelName { get; set; } = string.Empty;
+    public string CustomSummaryPrompt { get; set; } = string.Empty;
     public double SidebarWidth { get; set; } = 280.0;
     public bool HasCompletedFirstRun { get; set; } = false;
     public string OllamaKeepAlive { get; set; } = "15m";
@@ -251,6 +256,15 @@ public class AppSettings
         AutoSaveDelaySeconds = Math.Clamp(AutoSaveDelaySeconds, 1.0, 60.0);
         MmbScrollSensitivity = Math.Clamp(MmbScrollSensitivity, 0.1, 5.0);
         SidebarWidth = Math.Clamp(SidebarWidth, 160.0, 600.0);
+        LastWorkspaceMode = string.Equals(LastWorkspaceMode, "Summary", StringComparison.OrdinalIgnoreCase)
+            ? "Summary"
+            : "Translate";
+        if (!Enum.IsDefined(DefaultSummaryStyle))
+        {
+            DefaultSummaryStyle = SummaryStyle.ConciseBullet;
+        }
+        SummaryModelName ??= string.Empty;
+        CustomSummaryPrompt ??= string.Empty;
     }
 
     public static AppSettings Load(string? customPath = null)

@@ -12,6 +12,7 @@ using CommunityToolkit.Mvvm.Input;
 using NovelTranslator.Core.Glossary;
 using NovelTranslator.Core.Llm;
 using NovelTranslator.Core.Settings;
+using NovelTranslator.Core.Summary;
 using NovelTranslator.Core.Translation;
 
 namespace NovelTranslator.App.ViewModels;
@@ -145,6 +146,12 @@ public partial class SettingsViewModel : ObservableObject
 
     [ObservableProperty]
     private string _glossaryModelName = string.Empty;
+
+    [ObservableProperty]
+    private string _summaryModelName = string.Empty;
+
+    [ObservableProperty]
+    private string _customSummaryPrompt = string.Empty;
 
     [ObservableProperty]
     private bool _enableAutoGlossaryScan = true;
@@ -449,6 +456,10 @@ public partial class SettingsViewModel : ObservableObject
         CustomStripPrefixes = settings.CustomStripPrefixes ?? string.Empty;
         GlossaryScanMaxWords = Math.Max(0, settings.GlossaryScanMaxWords);
         GlossaryModelName = settings.GlossaryModelName ?? string.Empty;
+        SummaryModelName = settings.SummaryModelName ?? string.Empty;
+        CustomSummaryPrompt = string.IsNullOrWhiteSpace(settings.CustomSummaryPrompt)
+            ? SummaryPromptBuilder.DefaultSummarySystemPrompt
+            : settings.CustomSummaryPrompt;
         EnableAutoGlossaryScan = settings.EnableAutoGlossaryScan;
         EnablePolishMode = settings.EnablePolishMode;
         PolishModelName = settings.PolishModelName ?? string.Empty;
@@ -486,6 +497,9 @@ public partial class SettingsViewModel : ObservableObject
 
     [RelayCommand]
     public void ResetGlossaryPrompt() => CustomGlossaryPrompt = GlossaryExtractor.DefaultGlossaryPromptTemplate;
+
+    [RelayCommand]
+    public void ResetSummaryPrompt() => CustomSummaryPrompt = SummaryPromptBuilder.DefaultSummarySystemPrompt;
 
     [RelayCommand]
     public void ResetAiParameters()
@@ -758,6 +772,7 @@ public partial class SettingsViewModel : ObservableObject
         ModelName = CommitSingleModelName(ModelName);
         PolishModelName = CommitSingleModelName(PolishModelName);
         GlossaryModelName = CommitSingleModelName(GlossaryModelName);
+        SummaryModelName = CommitSingleModelName(SummaryModelName);
     }
 
     private string CommitSingleModelName(string? rawName)
@@ -775,6 +790,7 @@ public partial class SettingsViewModel : ObservableObject
         string currentModel = (ModelName ?? string.Empty).Trim();
         string currentPolishModel = (PolishModelName ?? string.Empty).Trim();
         string currentGlossaryModel = (GlossaryModelName ?? string.Empty).Trim();
+        string currentSummaryModel = (SummaryModelName ?? string.Empty).Trim();
 
         var ordered = new List<string>();
         var orderedSet = new HashSet<string>(StringComparer.Ordinal);
@@ -809,6 +825,10 @@ public partial class SettingsViewModel : ObservableObject
         {
             ordered.Add(currentGlossaryModel);
         }
+        if (!string.IsNullOrEmpty(currentSummaryModel) && orderedSet.Add(currentSummaryModel))
+        {
+            ordered.Add(currentSummaryModel);
+        }
 
         for (int i = AvailableModels.Count - 1; i >= 0; i--)
         {
@@ -837,6 +857,10 @@ public partial class SettingsViewModel : ObservableObject
         if (!string.Equals(GlossaryModelName, currentGlossaryModel, StringComparison.Ordinal))
         {
             GlossaryModelName = currentGlossaryModel;
+        }
+        if (!string.Equals(SummaryModelName, currentSummaryModel, StringComparison.Ordinal))
+        {
+            SummaryModelName = currentSummaryModel;
         }
     }
 
@@ -916,6 +940,8 @@ public partial class SettingsViewModel : ObservableObject
         target.CustomStripPrefixes = CustomStripPrefixes?.Trim() ?? string.Empty;
         target.GlossaryScanMaxWords = Math.Max(0, GlossaryScanMaxWords);
         target.GlossaryModelName = GlossaryModelName?.Trim() ?? string.Empty;
+        target.SummaryModelName = SummaryModelName?.Trim() ?? string.Empty;
+        target.CustomSummaryPrompt = NormalizeCustomPrompt(CustomSummaryPrompt, SummaryPromptBuilder.DefaultSummarySystemPrompt);
         target.EnableAutoGlossaryScan = EnableAutoGlossaryScan;
         target.EnablePolishMode = EnablePolishMode;
         target.PolishModelName = PolishModelName?.Trim() ?? string.Empty;
