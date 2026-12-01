@@ -6,7 +6,7 @@
         x:Class="NovelTranslator.App.Views.MainWindow"
         x:DataType="vm:MainViewModel"
         Icon="/Assets/avalonia-logo.ico"
-        Title="โปรแกรมแปลนิยายด้วย AI (NovelTranslator) v7.26"
+        Title="โปรแกรมแปลนิยายด้วย AI (NovelTranslator) v8.0"
         Width="1400" Height="880"
         MinWidth="960" MinHeight="640"
         WindowStartupLocation="CenterScreen"
@@ -47,19 +47,20 @@
                     <!-- ปุ่มกลับหน้าหลัก Main Menu -->
                     <Button Command="{Binding GoToMainMenuCommand}"
                             IsEnabled="{Binding !IsAnyAiBusy}"
-                            Height="32" Padding="10,0"
+                            Classes="ghost"
+                            Height="32" Padding="8,0"
                             VerticalAlignment="Center"
                             ToolTip.Tip="กลับหน้าหลักเพื่อเลือกเรื่องหรือจัดการคลังนิยาย">
                         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                             <Path Data="M3,10 L12,3 L21,10 L21,20 C21,20.55 20.55,21 20,21 L15,21 L15,14 L9,14 L9,21 L4,21 C3.45,21 3,20.55 3,20 Z"
                                   Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="1.5" StrokeJoin="Round"
-                                  Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center" />
-                            <TextBlock Text="หน้าหลัก" FontSize="12" VerticalAlignment="Center" />
+                                  Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
+                            <TextBlock Text="หน้าหลัก" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
 
                     <!-- โลโก้หนังสือ + ชื่อแอป -->
-                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="2,0,4,0">
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="0,0,4,0">
                         <Path Data="M2,4 C2,2.9 2.9,2 4,2 L10,2 C11.1,2 12,2.9 12,4 L12,18 C12,16.9 11.1,16 10,16 L4,16 C2.9,16 2,15.1 2,14 Z M22,4 C22,2.9 21.1,2 20,2 L14,2 C12.9,2 12,2.9 12,4 L12,18 C12,16.9 12.9,16 14,16 L20,16 C21.1,16 22,15.1 22,14 Z"
                               Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.5" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
                         <TextBlock Text="NovelTranslator" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
@@ -77,22 +78,22 @@
                         </Border>
                     </Button>
 
-                    <!-- ตัวสลับโหมดด่วน (แปลนิยาย ↔ สรุปเนื้อหา) -->
-                    <Border Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                    <!-- ตัวสลับโหมดแบบ Quiet Segmented Tabs (แปลนิยาย ↔ สรุปเนื้อหา) -->
+                    <Border Background="{DynamicResource RaisedBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
                             BorderThickness="1" CornerRadius="6" Padding="2" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" Spacing="2">
                             <Button Command="{Binding SwitchToTranslateModeCommand}"
                                     IsEnabled="{Binding !IsAnyAiBusy}"
-                                    Content="แปลนิยาย" Height="26" Padding="10,0" FontSize="12"
+                                    Content="แปลนิยาย" Height="28" FontSize="12"
                                     VerticalContentAlignment="Center"
-                                    Classes.primary="{Binding IsTranslateModeVisible}"
-                                    Classes.ghost="{Binding !IsTranslateModeVisible}" />
+                                    Classes="seg-item"
+                                    Classes.active="{Binding IsTranslateModeVisible}" />
                             <Button Command="{Binding SwitchToSummaryModeCommand}"
                                     IsEnabled="{Binding !IsAnyAiBusy}"
-                                    Content="สรุปเนื้อหา" Height="26" Padding="10,0" FontSize="12"
+                                    Content="สรุปเนื้อหา" Height="28" FontSize="12"
                                     VerticalContentAlignment="Center"
-                                    Classes.primary="{Binding IsSummaryModeVisible}"
-                                    Classes.ghost="{Binding !IsSummaryModeVisible}" />
+                                    Classes="seg-item"
+                                    Classes.active="{Binding IsSummaryModeVisible}" />
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -121,18 +122,24 @@
                             <MenuFlyout Placement="BottomEdgeAlignedRight">
                                 <MenuItem Header="บันทึกตอนนี้" Command="{Binding SaveCurrentChapterCommand}" InputGesture="{Binding Settings.Shortkeys.SaveKey}" />
                                 <Separator />
-                                <MenuItem Header="{Binding SearchReplaceMenuText}" Command="{Binding OpenSearchReplaceCommand}" />
+                                <MenuItem Header="{Binding SearchReplaceMenuText}" Command="{Binding OpenSearchReplaceCommand}" IsVisible="{Binding IsTranslateModeVisible}" />
                                 <MenuItem Header="{Binding GlossaryMenuText}" Command="{Binding OpenGlossaryCommand}" />
-                                <MenuItem Header="สแกนหาศัพท์ใหม่ในตอนนี้ (AI)" Command="{Binding ScanNewTermsCommand}" />
+                                <MenuItem Header="สแกนหาศัพท์ใหม่ในตอนนี้ (AI)" Command="{Binding ScanNewTermsCommand}" IsVisible="{Binding IsTranslateModeVisible}" />
                                 <Separator />
                                 <MenuItem Header="นำเข้าไฟล์นิยาย (.txt)" Command="{Binding ImportTxtFilesCommand}" />
                                 <MenuItem Header="นำเข้าจาก URL (Reader Mode)..." Command="{Binding ImportFromUrlCommand}" />
                                 <MenuItem Header="เปิดเบราว์เซอร์ดึงเนื้อหา (WebView)..." Command="{Binding OpenBrowserImportCommand}" />
-                                <MenuItem Header="ส่งออกตอนนี้ (.txt)" Command="{Binding ExportCurrentChapterCommand}" />
-                                <MenuItem Header="ส่งออกทั้งเรื่อง (.txt)" Command="{Binding ExportStoryCommand}" />
-                                <MenuItem Header="ส่งออกเป็นเว็บอ่านบนมือถือ (.html)..." Command="{Binding ExportMobileHtmlCommand}" />
-                                <MenuItem Header="ส่งออกเป็นอีบุ๊ก (.epub)..." Command="{Binding ExportEpubCommand}" />
-                                <MenuItem Header="{Binding WifiServerMenuText}" Command="{Binding ToggleWifiServerCommand}" />
+                                <!-- ส่งออกเฉพาะโหมดแปล -->
+                                <MenuItem Header="ส่งออกตอนนี้ (.txt)" Command="{Binding ExportCurrentChapterCommand}" IsVisible="{Binding IsTranslateModeVisible}" />
+                                <MenuItem Header="ส่งออกทั้งเรื่อง (.txt)" Command="{Binding ExportStoryCommand}" IsVisible="{Binding IsTranslateModeVisible}" />
+                                <MenuItem Header="ส่งออกเป็นเว็บอ่านบนมือถือ (.html)..." Command="{Binding ExportMobileHtmlCommand}" IsVisible="{Binding IsTranslateModeVisible}" />
+                                <MenuItem Header="ส่งออกเป็นอีบุ๊ก (.epub)..." Command="{Binding ExportEpubCommand}" IsVisible="{Binding IsTranslateModeVisible}" />
+                                <MenuItem Header="{Binding WifiServerMenuText}" Command="{Binding ToggleWifiServerCommand}" IsVisible="{Binding IsTranslateModeVisible}" />
+                                <!-- ส่งออกเฉพาะโหมดสรุป -->
+                                <MenuItem Header="ส่งออกบทสรุปตอนนี้ (.md)" Command="{Binding ExportCurrentSummaryCommand}" CommandParameter="md" IsVisible="{Binding IsSummaryModeVisible}" />
+                                <MenuItem Header="ส่งออกบทสรุปตอนนี้ (.txt)" Command="{Binding ExportCurrentSummaryCommand}" CommandParameter="txt" IsVisible="{Binding IsSummaryModeVisible}" />
+                                <MenuItem Header="ส่งออกบทสรุปทั้งเรื่อง (.md)" Command="{Binding ExportStorySummariesCommand}" CommandParameter="md" IsVisible="{Binding IsSummaryModeVisible}" />
+                                <MenuItem Header="ส่งออกบทสรุปทั้งเรื่อง (.txt)" Command="{Binding ExportStorySummariesCommand}" CommandParameter="txt" IsVisible="{Binding IsSummaryModeVisible}" />
                                 <Separator />
                                 <MenuItem Header="สำรองฐานข้อมูล (.db)" Command="{Binding BackupDatabaseCommand}" />
                                 <MenuItem Header="กู้คืนฐานข้อมูล (.db)" Command="{Binding RestoreDatabaseCommand}" />
@@ -782,95 +789,153 @@
             <ScrollViewer x:Name="ReadingScrollViewer"
                           HorizontalScrollBarVisibility="Disabled"
                           VerticalScrollBarVisibility="Auto">
-                <StackPanel MaxWidth="760" Margin="24,64,24,96" HorizontalAlignment="Center">
-                    <!-- ส่วนหัวบทความสไตล์วรรณกรรม (Literary Chapter Opener) -->
-                    <StackPanel Spacing="6" HorizontalAlignment="Center" Margin="0,0,0,40">
-                        <!-- ชื่อเรื่องนิยาย (บริบทเบาๆ ด้านบน) -->
-                        <TextBlock Text="{Binding SelectedStory.Title}"
-                                   FontSize="13" Foreground="{DynamicResource TextMutedBrush}"
-                                   TextAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="600" />
+                <StackPanel HorizontalAlignment="Center">
+                    <!-- มุมมองอ่านทีละตอน (ใช้ร่วมกันทั้งโหมดแปลและโหมดสรุป) -->
+                    <StackPanel MaxWidth="760" Margin="24,64,24,96" HorizontalAlignment="Center"
+                                IsVisible="{Binding IsReadingSingleChapter}">
+                        <!-- ส่วนหัวบทความสไตล์วรรณกรรม (Literary Chapter Opener) -->
+                        <StackPanel Spacing="6" HorizontalAlignment="Center" Margin="0,0,0,40">
+                            <!-- ชื่อเรื่องนิยาย (บริบทเบาๆ ด้านบน) -->
+                            <TextBlock Text="{Binding SelectedStory.Title}"
+                                       FontSize="13" Foreground="{DynamicResource TextMutedBrush}"
+                                       TextAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="600" />
 
-                        <!-- หัวข้อชื่อตอนชัดเจน (FontWeight SemiBold สไตล์ Editorial) -->
-                        <TextBlock Text="{Binding ChapterTitleEdit}"
-                                   FontSize="28" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextPrimaryBrush}"
-                                   TextAlignment="Center" TextWrapping="Wrap" />
+                            <!-- หัวข้อชื่อตอนชัดเจน (FontWeight SemiBold สไตล์ Editorial) -->
+                            <TextBlock Text="{Binding ChapterTitleEdit}"
+                                       FontSize="28" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                       TextAlignment="Center" TextWrapping="Wrap" />
 
-                        <!-- ลำดับตอน -->
-                        <TextBlock Text="{Binding ReadingChapterPositionText}"
-                                   FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
-                                   TextAlignment="Center" Margin="0,4,0,0" />
+                            <!-- ลำดับตอน -->
+                            <TextBlock Text="{Binding ReadingChapterPositionText}"
+                                       FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
+                                       TextAlignment="Center" Margin="0,4,0,0" />
 
-                        <!-- เส้นคั่นประดับเบาๆ สไตล์หนังสือ (Hairline divider / ornament) -->
-                        <Border Height="1" Width="48" Background="{DynamicResource BorderSubtleBrush}" Margin="0,16,0,0" HorizontalAlignment="Center" />
+                            <!-- เส้นคั่นประดับเบาๆ สไตล์หนังสือ (Hairline divider / ornament) -->
+                            <Border Height="1" Width="48" Background="{DynamicResource BorderSubtleBrush}" Margin="0,16,0,0" HorizontalAlignment="Center" />
+                        </StackPanel>
+
+                        <!-- เนื้อหาคำแปล / บทสรุป (Read-Only 100%, ไม่มีกรอบกล่อง, สบายตา) -->
+                        <SelectableTextBlock x:Name="ReadingContentTextBlock"
+                                             FocusAdorner="{x:Null}"
+                                             IsVisible="{Binding HasActiveReadingContent}"
+                                             Text="{Binding ReadingTranslatedText}"
+                                             FontFamily="{Binding EditorFontFamilyObject}"
+                                             FontSize="{Binding EditorFontSize}"
+                                             LineHeight="{Binding ReadingLineHeight}"
+                                             TextWrapping="Wrap"
+                                             Foreground="{DynamicResource TextPrimaryBrush}"
+                                             Margin="0,0,0,56" />
+
+                        <!-- กรณีตอนนี้ยังไม่มีคำแปลหรือบทสรุป (Empty State ละมุนตา) -->
+                        <Border IsVisible="{Binding !HasActiveReadingContent}"
+                                Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                BorderThickness="1" CornerRadius="12" Padding="32,48" Margin="0,0,0,56" HorizontalAlignment="Stretch">
+                            <StackPanel Spacing="16" HorizontalAlignment="Center">
+                                <Viewbox Width="32" Height="32" HorizontalAlignment="Center">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M20,12 A8,8 0 1,1 18.93,8 M19,3.5 L18.93,8 L14.4,8"
+                                              Stroke="{DynamicResource TextMutedBrush}" StrokeThickness="1.5"
+                                              StrokeLineCap="Round" StrokeJoin="Round" />
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock Text="{Binding ReadingEmptyTitle}" FontSize="15" FontWeight="Medium"
+                                           Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" />
+                                <TextBlock Text="{Binding ReadingEmptySubtitle}"
+                                           FontSize="13" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" />
+                                <Button Classes="reading-action primary" Command="{Binding ToggleFocusModeCommand}"
+                                        Content="{Binding ReadingEmptyActionText}" HorizontalAlignment="Center" Margin="0,8,0,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- ส่วนท้ายบท สไตล์หนังสือวรรณกรรม (Literary End-of-Chapter Navigation) -->
+                        <StackPanel Spacing="24" Margin="0,0,0,32">
+                            <!-- สัญลักษณ์จบบท -->
+                            <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center">
+                                <Border Height="1" Width="36" Background="{DynamicResource BorderSubtleBrush}" VerticalAlignment="Center" />
+                                <TextBlock Text="· · ·" FontSize="16" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                                <Border Height="1" Width="36" Background="{DynamicResource BorderSubtleBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+
+                            <!-- แถบปุ่มเปลี่ยนตอนท้ายหน้ากระดาษ (Quiet Refined Navigation) -->
+                            <Grid ColumnDefinitions="Auto, *, Auto">
+                                <Button Classes="reading-action" Command="{Binding PreviousChapterCommand}" Focusable="False"
+                                        HorizontalAlignment="Left" ToolTip.Tip="ตอนก่อนหน้า">
+                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <Path Data="M15,18 L9,12 L15,6" Stroke="{DynamicResource TextSecondaryBrush}"
+                                              StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round"
+                                              Width="12" Height="12" Stretch="Uniform" VerticalAlignment="Center" />
+                                        <TextBlock Text="ตอนก่อนหน้า" FontSize="13" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+
+                                <Button Grid.Column="2" Classes="reading-action primary" Command="{Binding NextChapterCommand}" Focusable="False"
+                                        HorizontalAlignment="Right" ToolTip.Tip="อ่านตอนถัดไป">
+                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <TextBlock Text="อ่านตอนถัดไป" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
+                                        <Path Data="M9,18 L15,12 L9,6" Stroke="{DynamicResource MainBgBrush}"
+                                              StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round"
+                                              Width="12" Height="12" Stretch="Uniform" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+                        </StackPanel>
                     </StackPanel>
 
-                    <!-- เนื้อหาคำแปล (Read-Only 100%, ไม่มีกรอบกล่อง, สบายตา) -->
-                    <SelectableTextBlock x:Name="ReadingContentTextBlock"
-                                         FocusAdorner="{x:Null}"
-                                         IsVisible="{Binding HasTranslatedContent}"
-                                         Text="{Binding ReadingTranslatedText}"
-                                         FontFamily="{Binding EditorFontFamilyObject}"
-                                         FontSize="{Binding EditorFontSize}"
-                                         LineHeight="{Binding ReadingLineHeight}"
-                                         TextWrapping="Wrap"
-                                         Foreground="{DynamicResource TextPrimaryBrush}"
-                                         Margin="0,0,0,56" />
-
-                    <!-- กรณีตอนนี้ยังไม่มีคำแปล (Empty State ละมุนตา) -->
-                    <Border IsVisible="{Binding !HasTranslatedContent}"
-                            Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}"
-                            BorderThickness="1" CornerRadius="12" Padding="32,48" Margin="0,0,0,56" HorizontalAlignment="Stretch">
-                        <StackPanel Spacing="16" HorizontalAlignment="Center">
-                            <Viewbox Width="32" Height="32" HorizontalAlignment="Center">
-                                <Canvas Width="24" Height="24">
-                                    <Path Data="M20,12 A8,8 0 1,1 18.93,8 M19,3.5 L18.93,8 L14.4,8"
-                                          Stroke="{DynamicResource TextMutedBrush}" StrokeThickness="1.5"
-                                          StrokeLineCap="Round" StrokeJoin="Round" />
-                                </Canvas>
-                            </Viewbox>
-                            <TextBlock Text="ยังไม่มีคำแปลสำหรับตอนนี้" FontSize="15" FontWeight="Medium"
-                                       Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" />
-                            <TextBlock Text="คุณสามารถกลับสู่หน้าจอแก้ไขเพื่อแปลเนื้อหาตอนนี้ด้วย AI ได้ทันที"
-                                       FontSize="13" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center" />
-                            <Button Classes="reading-action primary" Command="{Binding ToggleFocusModeCommand}"
-                                    Content="กลับไปหน้าแปล" HorizontalAlignment="Center" Margin="0,8,0,0" />
-                        </StackPanel>
-                    </Border>
-
-                    <!-- ส่วนท้ายบท สไตล์หนังสือวรรณกรรม (Literary End-of-Chapter Navigation) -->
-                    <StackPanel Spacing="24" Margin="0,0,0,32">
-                        <!-- สัญลักษณ์จบบท -->
-                        <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center">
-                            <Border Height="1" Width="36" Background="{DynamicResource BorderSubtleBrush}" VerticalAlignment="Center" />
-                            <TextBlock Text="· · ·" FontSize="16" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
-                            <Border Height="1" Width="36" Background="{DynamicResource BorderSubtleBrush}" VerticalAlignment="Center" />
+                    <!-- มุมมองอ่านบทสรุปต่อเนื่องทั้งเรื่อง (Literary Book Flow ไร้กรอบกล่อง) -->
+                    <StackPanel MaxWidth="760" Margin="24,64,24,96" HorizontalAlignment="Center"
+                                IsVisible="{Binding IsReadingContinuousSummary}">
+                        <!-- หัวเรื่องระดับหนังสือ -->
+                        <StackPanel Spacing="6" HorizontalAlignment="Center" Margin="0,0,0,48">
+                            <TextBlock Text="{Binding SelectedStory.Title}"
+                                       FontSize="28" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                       TextAlignment="Center" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding ContinuousReadingHeaderMeta}"
+                                       FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
+                                       TextAlignment="Center" />
+                            <Border Height="1" Width="48" Background="{DynamicResource BorderSubtleBrush}" Margin="0,16,0,0" HorizontalAlignment="Center" />
                         </StackPanel>
 
-                        <!-- แถบปุ่มเปลี่ยนตอนท้ายหน้ากระดาษ (Quiet Refined Navigation) -->
-                        <Grid ColumnDefinitions="Auto, *, Auto">
-                            <!-- ปุ่มตอนก่อนหน้า -->
-                            <Button Classes="reading-action" Command="{Binding PreviousChapterCommand}" Focusable="False"
-                                    HorizontalAlignment="Left" ToolTip.Tip="ตอนก่อนหน้า">
-                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                    <Path Data="M15,18 L9,12 L15,6" Stroke="{DynamicResource TextSecondaryBrush}"
-                                          StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round"
-                                          Width="12" Height="12" Stretch="Uniform" VerticalAlignment="Center" />
-                                    <TextBlock Text="ตอนก่อนหน้า" FontSize="13" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
+                        <!-- รายการบทสรุปต่อเนื่องแบบไร้กรอบ -->
+                        <ItemsControl ItemsSource="{Binding Summary.TimelineItems}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:SummaryTimelineItemViewModel">
+                                    <StackPanel Margin="0,0,0,40">
+                                        <Grid ColumnDefinitions="*, Auto" Margin="0,0,0,12">
+                                            <Button Classes="ghost" Padding="0" HorizontalAlignment="Left"
+                                                    Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).JumpToTimelineChapterCommand}"
+                                                    CommandParameter="{Binding}"
+                                                    ToolTip.Tip="คลิกเพื่อกลับไปแก้ไขตอนนี้">
+                                                <TextBlock Text="{Binding Title}"
+                                                           FontSize="20" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource TextPrimaryBrush}"
+                                                           TextWrapping="Wrap" />
+                                            </Button>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="12,0,0,0">
+                                                <Ellipse Width="6" Height="6" Fill="{Binding StatusBadgeColor}" VerticalAlignment="Center" />
+                                                <TextBlock Text="{Binding StatusBadgeText}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Grid>
 
-                            <!-- ปุ่มตอนถัดไป (Primary Editorial Style คุมโทนตามธีม) -->
-                            <Button Grid.Column="2" Classes="reading-action primary" Command="{Binding NextChapterCommand}" Focusable="False"
-                                    HorizontalAlignment="Right" ToolTip.Tip="อ่านตอนถัดไป">
-                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                    <TextBlock Text="อ่านตอนถัดไป" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
-                                    <Path Data="M9,18 L15,12 L9,6" Stroke="{DynamicResource MainBgBrush}"
-                                          StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round"
-                                          Width="12" Height="12" Stretch="Uniform" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
-                        </Grid>
+                                        <SelectableTextBlock Text="{Binding DisplaySummaryText}"
+                                                             FocusAdorner="{x:Null}"
+                                                             FontFamily="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditorFontFamilyObject}"
+                                                             FontSize="{Binding $parent[Window].((vm:MainViewModel)DataContext).EditorFontSize}"
+                                                             LineHeight="{Binding $parent[Window].((vm:MainViewModel)DataContext).ReadingLineHeight}"
+                                                             TextWrapping="Wrap"
+                                                             Foreground="{DynamicResource TextPrimaryBrush}"
+                                                             Margin="0,0,0,32" />
+
+                                        <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Center">
+                                            <Border Height="1" Width="28" Background="{DynamicResource BorderSubtleBrush}" VerticalAlignment="Center" />
+                                            <TextBlock Text="· · ·" FontSize="14" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                                            <Border Height="1" Width="28" Background="{DynamicResource BorderSubtleBrush}" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
                     </StackPanel>
                 </StackPanel>
             </ScrollViewer>
@@ -888,7 +953,6 @@
                     <Button Command="{Binding ToggleFocusModeCommand}" Classes="ghost" Height="32" Padding="8,0"
                             ToolTip.Tip="กลับสู่หน้าจอแก้ไข (Esc หรือ F10)">
                         <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                            <!-- Clean 1.5px stroke line back arrow -->
                             <Path Data="M19,12 L5,12 M12,19 L5,12 L12,5"
                                   Stroke="{DynamicResource TextSecondaryBrush}" StrokeThickness="1.5"
                                   StrokeLineCap="Round" StrokeJoin="Round"
@@ -900,19 +964,54 @@
                         </StackPanel>
                     </Button>
 
-                    <!-- Center: ชื่อตอนย่อ & ลำดับตอน -->
-                    <StackPanel Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
+                    <!-- Center: ชื่อตอน/เรื่อง และตำแหน่ง -->
+                    <StackPanel Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8"
+                                IsVisible="{Binding IsReadingSingleChapter}">
                         <TextBlock Text="{Binding ChapterTitleEdit}" FontSize="13" FontWeight="Medium"
                                    Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis"
                                    MaxWidth="400" VerticalAlignment="Center" />
                         <TextBlock Text="{Binding ReadingChapterPositionText}" FontSize="11"
                                    Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
                     </StackPanel>
+                    <StackPanel Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8"
+                                IsVisible="{Binding IsReadingContinuousSummary}">
+                        <TextBlock Text="{Binding SelectedStory.Title}" FontSize="13" FontWeight="Medium"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis"
+                                   MaxWidth="320" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding ContinuousReadingHeaderMeta}" FontSize="11"
+                                   Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+                    </StackPanel>
 
-                    <!-- Right: ปุ่มเปลี่ยนตอน, ขนาดอักษร, สลับธีม -->
+                    <!-- Right: ตัวสลับอ่านบทสรุป (ทีละตอน/ต่อเนื่อง), ปุ่มเปลี่ยนตอน, ขนาดอักษร, สลับธีม -->
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <!-- ปุ่มตอนก่อนหน้า / ถัดไป -->
-                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <!-- ตัวสลับโหมดอ่านเฉพาะเมื่อมาจากโหมดสรุป -->
+                        <CheckBox Content="ซ่อนตอนที่ยังไม่สรุป"
+                                  IsChecked="{Binding Summary.HideUnsummarizedInTimeline}"
+                                  IsVisible="{Binding IsReadingContinuousSummary}"
+                                  FontSize="12" VerticalAlignment="Center" Margin="0,0,4,0" />
+
+                        <Border IsVisible="{Binding IsSummaryModeVisible}"
+                                Background="{DynamicResource RaisedBgBrush}"
+                                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                BorderThickness="1" CornerRadius="6" Padding="2" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" Spacing="2">
+                                <Button Command="{Binding SetSingleChapterSummaryReadingCommand}"
+                                        Content="ทีละตอน" Height="24" FontSize="11" Padding="8,0"
+                                        VerticalContentAlignment="Center"
+                                        Classes="seg-item"
+                                        Classes.active="{Binding Summary.IsSingleChapterReadingMode}" />
+                                <Button Command="{Binding SetContinuousSummaryReadingCommand}"
+                                        Content="ต่อเนื่อง" Height="24" FontSize="11" Padding="8,0"
+                                        VerticalContentAlignment="Center"
+                                        Classes="seg-item"
+                                        Classes.active="{Binding Summary.IsContinuousReadingMode}" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Height="16" Width="1" Background="{DynamicResource BorderSubtleBrush}" IsVisible="{Binding IsSummaryModeVisible}" />
+
+                        <!-- ปุ่มตอนก่อนหน้า / ถัดไป (เฉพาะอ่านทีละตอน) -->
+                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" IsVisible="{Binding ShowReadingChapterNav}">
                             <Button Command="{Binding PreviousChapterCommand}" Focusable="False" Height="32" Width="32" Padding="0"
                                     HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                                     ToolTip.Tip="{Binding PrevChapterTooltipText}">
@@ -930,7 +1029,7 @@
                         </StackPanel>
 
                         <!-- เส้นคั่นบางๆ -->
-                        <Border Height="16" Width="1" Background="{DynamicResource BorderSubtleBrush}" />
+                        <Border Height="16" Width="1" Background="{DynamicResource BorderSubtleBrush}" IsVisible="{Binding ShowReadingChapterNav}" />
 
                         <!-- ปรับฟอนต์และขนาดตัวอักษร A- / A+ -->
                         <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">

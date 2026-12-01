@@ -19,6 +19,9 @@ public sealed class StoryCardViewModel
 
     public string TranslateProgressText => $"แปลแล้ว {TranslatedChapters} / {TotalChapters} ตอน ({TranslatePercent:0}%)";
     public string SummaryProgressText => $"สรุปแล้ว {SummarizedChapters} / {TotalChapters} ตอน ({SummaryPercent:0}%)";
+    public string MetaStatsText => TotalChapters == 0
+        ? "ยังไม่มีตอน"
+        : $"แปล {TranslatedChapters}/{TotalChapters} ตอน · สรุป {SummarizedChapters}/{TotalChapters} ตอน";
 
     public string LastUpdatedDisplay => LastUpdatedAt.HasValue
         ? $"อัปเดตล่าสุด {LastUpdatedAt.Value.ToLocalTime():dd/MM/yyyy HH:mm}"

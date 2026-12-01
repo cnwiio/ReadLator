@@ -959,7 +959,7 @@ public partial class MainWindow : Window
             EditorSplitGrid.ColumnDefinitions[1].Width = ViewModel.SplitterColumnWidth;
             EditorSplitGrid.ColumnDefinitions[2].Width = ViewModel.TranslatedColumnWidth;
         }
-        else if (e.PropertyName == nameof(MainViewModel.IsFocusMode))
+        else if (e.PropertyName is nameof(MainViewModel.IsFocusMode) or nameof(MainViewModel.IsReadingContinuousSummary))
         {
             StopMmbAutoScroll();
             if (ViewModel.IsFocusMode)

@@ -271,7 +271,9 @@ public partial class MainViewModel : ObservableObject
     private string _readingChapterPositionText = string.Empty;
     public string FocusModeButtonText => IsFocusMode ? "ออกโหมดอ่าน" : "โหมดอ่าน";
     public string ReadingChapterPositionText => _readingChapterPositionText;
-    public string ReadingTranslatedText => IsFocusMode ? TranslatedText : string.Empty;
+    public string ReadingTranslatedText => IsFocusMode
+        ? (IsSummaryModeVisible ? Summary.SummaryText : TranslatedText)
+        : string.Empty;
 
     private void UpdateReadingChapterPosition()
     {
@@ -295,6 +297,7 @@ public partial class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(ReadingTranslatedText));
         OnPropertyChanged(nameof(IsWorkspaceVisible));
         UpdateReadingChapterPosition();
+        NotifyReadingModePropertiesChanged();
     }
 
     [ObservableProperty]
@@ -960,6 +963,8 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     public void ToggleFocusMode()
     {
+        if (IsMainMenuVisible) return;
+
         if (!IsFocusMode)
         {
             _sidebarBeforeFocusMode = IsSidebarVisible;
@@ -970,6 +975,10 @@ public partial class MainViewModel : ObservableObject
             }
             IsFocusMode = true;
             IsSidebarVisible = false;
+            if (IsSummaryModeVisible && Summary.IsContinuousReadingMode)
+            {
+                _ = RefreshSummaryTimelineAsync();
+            }
         }
         else
         {
@@ -1201,7 +1210,7 @@ public partial class MainViewModel : ObservableObject
                 RefreshFilteredChapters();
                 SelectedChapter = targetChapter;
                 UpdateReadingChapterPosition();
-                if (IsSummaryModeVisible && Summary.IsTimelineView)
+                if (IsSummaryModeVisible && IsFocusMode && Summary.IsContinuousReadingMode)
                 {
                     await RefreshSummaryTimelineAsync();
                 }
@@ -1372,6 +1381,7 @@ public partial class MainViewModel : ObservableObject
         UpdateReadingChapterPosition();
         OnPropertyChanged(nameof(HasTranslatedContent));
         OnPropertyChanged(nameof(ReadingTranslatedText));
+        NotifyReadingModePropertiesChanged();
         int chapterVersion = Interlocked.Increment(ref _chapterLoadVersion);
         _isLoadingChapter = true;
         try
@@ -1482,6 +1492,7 @@ public partial class MainViewModel : ObservableObject
         if (IsFocusMode)
         {
             OnPropertyChanged(nameof(ReadingTranslatedText));
+            NotifyReadingModePropertiesChanged();
         }
 
         if (_isLoadingChapter)

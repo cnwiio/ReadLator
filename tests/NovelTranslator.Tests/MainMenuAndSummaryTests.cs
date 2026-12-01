@@ -330,7 +330,7 @@ public class MainMenuAndSummaryTests : IDisposable
         using var syncCtx = new DedicatedSingleThreadSyncContext();
         await syncCtx.RunAsync(async () =>
         {
-            // 1. Empty DB -> lands on MainMenu without creating dummy story
+            // 1. Empty DB -> lands on MainMenu without creating dummy story, FocusMode blocked on MainMenu
             var settings1 = new AppSettings { EnableAutoGlossaryScan = false };
             var vmEmpty = new MainViewModel(settings1, _database, deferInitialLoad: true);
             await vmEmpty.LoadInitialDataAsync();
@@ -338,6 +338,8 @@ public class MainMenuAndSummaryTests : IDisposable
             Assert.True(vmEmpty.IsMainMenuVisible);
             Assert.Empty(vmEmpty.Stories);
             Assert.True(vmEmpty.IsMainMenuEmpty);
+            vmEmpty.ToggleFocusMode();
+            Assert.False(vmEmpty.IsFocusMode);
 
             // 2. Seed story with 2 chapters and restore LastWorkspaceMode = Summary
             var story = new Story { Title = "Chronicles of Test" };
@@ -390,18 +392,33 @@ public class MainMenuAndSummaryTests : IDisposable
             Assert.Equal(SummaryStatus.Summarized, vm.Chapters[1].SummaryStatus);
             Assert.Equal("สรุปแล้ว 2 / 2 ตอน (100%)", vm.StoryProgressText);
 
-            // Open Timeline and verify items
-            await vm.ShowTimelineSummaryViewAsync();
-            Assert.True(vm.Summary.IsTimelineView);
+            // Enter Unified Reading Mode (F10) from Summary Mode: Single chapter -> Continuous -> Jump back
+            vm.ToggleFocusMode();
+            Assert.True(vm.IsFocusMode);
+            Assert.True(vm.IsReadingSingleChapter);
+            Assert.False(vm.IsReadingContinuousSummary);
+            Assert.Equal("สรุปตอนที่ 1 จาก AI", vm.ActiveReadingBodyText);
+
+            await vm.SetContinuousSummaryReadingAsync();
+            Assert.True(vm.Summary.IsContinuousReadingMode);
+            Assert.True(vm.IsReadingContinuousSummary);
+            Assert.False(vm.IsReadingSingleChapter);
             Assert.Equal(2, vm.Summary.TimelineItems.Count);
             Assert.Equal("สรุปตอนที่ 1 จาก AI", vm.Summary.TimelineItems[0].SummaryText);
 
-            // Manual edit marks SummaryStatus.Edited
+            // Jump to chapter exits FocusMode and lands in Summary editor, manual edit marks Edited
             vm.JumpToTimelineChapter(vm.Summary.TimelineItems[0]);
-            Assert.False(vm.Summary.IsTimelineView);
+            Assert.False(vm.IsFocusMode);
             vm.Summary.SummaryText = "สรุปตอนที่ 1 แก้ไขเอง";
             Assert.Equal(SummaryStatus.Edited, vm.Chapters[0].SummaryStatus);
             await vm.FlushPendingSaveAsync();
+
+            // Re-enter single-chapter reading in Summary Mode shows edited summary
+            vm.SetSingleChapterSummaryReading();
+            vm.ToggleFocusMode();
+            Assert.True(vm.IsReadingSingleChapter);
+            Assert.Equal("สรุปตอนที่ 1 แก้ไขเอง", vm.ActiveReadingBodyText);
+            vm.ToggleFocusMode();
 
             var reloadedCh1 = await _repository.GetChapterByIdAsync(ch1.Id);
             Assert.Equal("สรุปตอนที่ 1 แก้ไขเอง", reloadedCh1!.SummaryText);
@@ -413,10 +430,19 @@ public class MainMenuAndSummaryTests : IDisposable
             Assert.False(vm.StoryList.IsSummaryMode);
             Assert.Equal("แปลแล้ว 0 / 2 ตอน (0%)", vm.StoryProgressText);
 
+            // FocusMode in Translate Mode reads TranslatedText
+            vm.TranslatedText = "คำแปลทดสอบตอน 1";
+            vm.ToggleFocusMode();
+            Assert.True(vm.IsReadingSingleChapter);
+            Assert.False(vm.IsReadingContinuousSummary);
+            Assert.Equal("คำแปลทดสอบตอน 1", vm.ActiveReadingBodyText);
+            vm.ToggleFocusMode();
+
             await vm.GoToMainMenuAsync();
             Assert.Equal(AppScreenMode.MainMenu, vm.CurrentScreenMode);
             Assert.Single(vm.FilteredStoryCards);
             Assert.Equal(2, vm.FilteredStoryCards[0].SummarizedChapters);
+            Assert.Equal("แปล 1/2 ตอน · สรุป 2/2 ตอน", vm.FilteredStoryCards[0].MetaStatsText);
 
             await vm.OpenStoryInSummaryModeAsync(vm.FilteredStoryCards[0]);
             Assert.Equal(AppScreenMode.Summary, vm.CurrentScreenMode);
@@ -426,6 +452,48 @@ public class MainMenuAndSummaryTests : IDisposable
         });
 
         Assert.Null(syncCtx.CapturedUnhandledException);
+    }
+
+    [Fact]
+    public void UnslopAndMenuLayout_InvariantsHold()
+    {
+        string repoRoot = FindRepoRoot();
+        string mainMenuAxaml = File.ReadAllText(Path.Combine(repoRoot, "src", "NovelTranslator.App", "Views", "MainMenuView.axaml"));
+        string summaryAxaml = File.ReadAllText(Path.Combine(repoRoot, "src", "NovelTranslator.App", "Views", "SummaryWorkspaceView.axaml"));
+        string mainWindowAxaml = File.ReadAllText(Path.Combine(repoRoot, "src", "NovelTranslator.App", "Views", "MainWindow.axaml"));
+
+        // 1. MainMenuView: no ProgressBar, no Classes="primary" inside card ItemTemplate
+        Assert.DoesNotContain("<ProgressBar", mainMenuAxaml, StringComparison.Ordinal);
+        int cardTemplateStart = mainMenuAxaml.IndexOf("<ItemsControl.ItemTemplate>", StringComparison.Ordinal);
+        Assert.True(cardTemplateStart > 0);
+        Assert.DoesNotContain("Classes=\"primary\"", mainMenuAxaml.Substring(cardTemplateStart), StringComparison.Ordinal);
+        Assert.Contains("MetaStatsText", mainMenuAxaml, StringComparison.Ordinal);
+
+        // 2. SummaryWorkspaceView: no Timeline, no Export buttons, no Copy button, no green #10B981, has FocusMode & pane split
+        Assert.DoesNotContain("ExportCurrentSummaryCommand", summaryAxaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("ExportStorySummariesCommand", summaryAxaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("CopyCurrentSummaryCommand", summaryAxaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("#10B981", summaryAxaml, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("ToggleFocusModeCommand", summaryAxaml, StringComparison.Ordinal);
+        Assert.Contains("ToggleOriginalPaneCommand", summaryAxaml, StringComparison.Ordinal);
+        Assert.Contains("ToggleTranslatedPaneCommand", summaryAxaml, StringComparison.Ordinal);
+
+        // 3. MainWindow: quiet seg-item header switcher, 3-line menu exports for Summary mode, Unified E-Reader bindings
+        Assert.Contains("Classes=\"seg-item\"", mainWindowAxaml, StringComparison.Ordinal);
+        Assert.Contains("ExportCurrentSummaryCommand", mainWindowAxaml, StringComparison.Ordinal);
+        Assert.Contains("ExportStorySummariesCommand", mainWindowAxaml, StringComparison.Ordinal);
+        Assert.Contains("IsReadingContinuousSummary", mainWindowAxaml, StringComparison.Ordinal);
+        Assert.Contains("ReadingTranslatedText", mainWindowAxaml, StringComparison.Ordinal);
+    }
+
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "NovelTranslator.sln")))
+        {
+            dir = dir.Parent;
+        }
+        return dir?.FullName ?? throw new DirectoryNotFoundException("Could not locate NovelTranslator.sln");
     }
 
     private sealed class DedicatedSingleThreadSyncContext : SynchronizationContext, IDisposable

@@ -37,6 +37,16 @@ public partial class MainViewModel
     [NotifyPropertyChangedFor(nameof(IsWorkspaceVisible))]
     [NotifyPropertyChangedFor(nameof(StatusFilterOption1Text))]
     [NotifyPropertyChangedFor(nameof(StatusFilterOption2Text))]
+    [NotifyPropertyChangedFor(nameof(IsReadingSingleChapter))]
+    [NotifyPropertyChangedFor(nameof(IsReadingContinuousSummary))]
+    [NotifyPropertyChangedFor(nameof(ShowReadingChapterNav))]
+    [NotifyPropertyChangedFor(nameof(HasActiveReadingContent))]
+    [NotifyPropertyChangedFor(nameof(ReadingTranslatedText))]
+    [NotifyPropertyChangedFor(nameof(ActiveReadingBodyText))]
+    [NotifyPropertyChangedFor(nameof(ReadingEmptyTitle))]
+    [NotifyPropertyChangedFor(nameof(ReadingEmptySubtitle))]
+    [NotifyPropertyChangedFor(nameof(ReadingEmptyActionText))]
+    [NotifyPropertyChangedFor(nameof(ContinuousReadingHeaderMeta))]
     private AppScreenMode _currentScreenMode = AppScreenMode.Translate;
 
     [ObservableProperty]
@@ -47,6 +57,19 @@ public partial class MainViewModel
     public bool IsSummaryModeVisible => CurrentScreenMode == AppScreenMode.Summary;
     public bool IsWorkspaceVisible => CurrentScreenMode != AppScreenMode.MainMenu && !IsFocusMode;
 
+    // Unified E-Reader (FocusMode) properties shared by Translate and Summary modes
+    public bool IsReadingSingleChapter => IsFocusMode && (!IsSummaryModeVisible || !Summary.IsContinuousReadingMode);
+    public bool IsReadingContinuousSummary => IsFocusMode && IsSummaryModeVisible && Summary.IsContinuousReadingMode;
+    public bool ShowReadingChapterNav => IsReadingSingleChapter;
+    public bool HasActiveReadingContent => IsSummaryModeVisible ? Summary.HasSummaryContent : HasTranslatedContent;
+    public string ActiveReadingBodyText => ReadingTranslatedText;
+    public string ReadingEmptyTitle => IsSummaryModeVisible ? "ยังไม่มีบทสรุปสำหรับตอนนี้" : "ยังไม่มีคำแปลสำหรับตอนนี้";
+    public string ReadingEmptySubtitle => IsSummaryModeVisible
+        ? "กลับไปหน้าสรุปเพื่อให้ AI สรุปเนื้อหาตอนนี้ได้ทันที"
+        : "กลับไปหน้าแปลเพื่อแปลเนื้อหาตอนนี้ด้วย AI ได้ทันที";
+    public string ReadingEmptyActionText => IsSummaryModeVisible ? "กลับไปหน้าสรุป" : "กลับไปหน้าแปล";
+    public string ContinuousReadingHeaderMeta => $"บทสรุปเนื้อหา · {StoryProgressText}";
+
     public string StatusFilterOption1Text => IsSummaryModeVisible ? "ยังไม่สรุป" : "ยังไม่แปล";
     public string StatusFilterOption2Text => IsSummaryModeVisible ? "สรุปแล้ว" : "แปลแล้ว";
     public string StatusFilterOption3Text => "แก้ไขแล้ว";
@@ -55,9 +78,24 @@ public partial class MainViewModel
 
     public bool HasAnyStories => StoryCards.Count > 0;
     public bool IsMainMenuEmpty => FilteredStoryCards.Count == 0;
+    public string MainMenuStoryCountText => StoryCards.Count == 0 ? "ยังไม่มีเรื่อง" : $"{StoryCards.Count} เรื่อง";
     public string MainMenuEmptyMessage => StoryCards.Count == 0
         ? "ยังไม่มีนิยายในคลัง เริ่มสร้างเรื่องแรกของคุณได้เลย"
         : "ไม่พบเรื่องนิยายที่ตรงกับคำค้นหา";
+
+    private void NotifyReadingModePropertiesChanged()
+    {
+        OnPropertyChanged(nameof(IsReadingSingleChapter));
+        OnPropertyChanged(nameof(IsReadingContinuousSummary));
+        OnPropertyChanged(nameof(ShowReadingChapterNav));
+        OnPropertyChanged(nameof(HasActiveReadingContent));
+        OnPropertyChanged(nameof(ReadingTranslatedText));
+        OnPropertyChanged(nameof(ActiveReadingBodyText));
+        OnPropertyChanged(nameof(ReadingEmptyTitle));
+        OnPropertyChanged(nameof(ReadingEmptySubtitle));
+        OnPropertyChanged(nameof(ReadingEmptyActionText));
+        OnPropertyChanged(nameof(ContinuousReadingHeaderMeta));
+    }
 
     private void InitializeSummaryViewModel()
     {
@@ -107,9 +145,16 @@ public partial class MainViewModel
             }
 
             MarkUnsavedChanges();
+            if (IsFocusMode && IsSummaryModeVisible)
+            {
+                OnPropertyChanged(nameof(HasActiveReadingContent));
+                OnPropertyChanged(nameof(ReadingTranslatedText));
+                OnPropertyChanged(nameof(ActiveReadingBodyText));
+            }
         };
 
         Summary.OnTimelineFilterChanged = () => _ = RefreshSummaryTimelineAsync();
+        Summary.OnReadingModeChanged = NotifyReadingModePropertiesChanged;
     }
 
     partial void OnStorySearchFilterChanged(string value)
@@ -161,6 +206,12 @@ public partial class MainViewModel
         {
             Summary.SelectedSummarySourceIndex = 0;
         }
+        if (IsFocusMode && IsSummaryModeVisible)
+        {
+            OnPropertyChanged(nameof(HasActiveReadingContent));
+            OnPropertyChanged(nameof(ReadingTranslatedText));
+            OnPropertyChanged(nameof(ActiveReadingBodyText));
+        }
     }
 
     public async Task RefreshStoryCardsAsync()
@@ -190,6 +241,7 @@ public partial class MainViewModel
         OnPropertyChanged(nameof(HasAnyStories));
         OnPropertyChanged(nameof(IsMainMenuEmpty));
         OnPropertyChanged(nameof(MainMenuEmptyMessage));
+        OnPropertyChanged(nameof(MainMenuStoryCountText));
     }
 
     [RelayCommand]
@@ -263,7 +315,7 @@ public partial class MainViewModel
             }
         }
 
-        if (targetMode == AppScreenMode.Summary && Summary.IsTimelineView)
+        if (targetMode == AppScreenMode.Summary && IsFocusMode && Summary.IsContinuousReadingMode)
         {
             await RefreshSummaryTimelineAsync();
         }
@@ -299,7 +351,7 @@ public partial class MainViewModel
             ApplyChapterSummaryToViewModel(SelectedChapter);
         }
 
-        if (targetMode == AppScreenMode.Summary && Summary.IsTimelineView)
+        if (targetMode == AppScreenMode.Summary && IsFocusMode && Summary.IsContinuousReadingMode)
         {
             await RefreshSummaryTimelineAsync();
         }
@@ -377,15 +429,15 @@ public partial class MainViewModel
     }
 
     [RelayCommand]
-    public void ShowSplitSummaryView()
+    public void SetSingleChapterSummaryReading()
     {
-        Summary.IsTimelineView = false;
+        Summary.IsContinuousReadingMode = false;
     }
 
     [RelayCommand]
-    public async Task ShowTimelineSummaryViewAsync()
+    public async Task SetContinuousSummaryReadingAsync()
     {
-        Summary.IsTimelineView = true;
+        Summary.IsContinuousReadingMode = true;
         await RefreshSummaryTimelineAsync();
     }
 
@@ -418,6 +470,7 @@ public partial class MainViewModel
         }).ToList();
 
         Summary.TimelineItems.ReplaceAll(items);
+        OnPropertyChanged(nameof(ContinuousReadingHeaderMeta));
     }
 
     [RelayCommand]
@@ -429,7 +482,10 @@ public partial class MainViewModel
         {
             SelectedChapter = match;
         }
-        Summary.IsTimelineView = false;
+        if (IsFocusMode)
+        {
+            ToggleFocusMode();
+        }
     }
 
     private bool HasSummarizableContent(Chapter? chapter, bool useTranslatedSource)
@@ -702,6 +758,12 @@ public partial class MainViewModel
                         {
                             Summary.SetSummaryTextSilently(result);
                             RefreshCurrentChapterStatusDisplay();
+                            if (IsFocusMode && IsSummaryModeVisible)
+                            {
+                                OnPropertyChanged(nameof(HasActiveReadingContent));
+                                OnPropertyChanged(nameof(ReadingTranslatedText));
+                                OnPropertyChanged(nameof(ActiveReadingBodyText));
+                            }
                             SaveStatusText = $"สรุปและบันทึกแล้ว {DateTime.Now:HH:mm:ss}";
                             SaveStateColor = "#4CC38A";
                         }
@@ -728,7 +790,7 @@ public partial class MainViewModel
                     }
                 }
 
-                if (Summary.IsTimelineView)
+                if (IsFocusMode && IsSummaryModeVisible && Summary.IsContinuousReadingMode)
                 {
                     await RefreshSummaryTimelineAsync();
                 }
@@ -759,15 +821,6 @@ public partial class MainViewModel
 
         _activeSummaryTask = RunBatchAsync();
         await _activeSummaryTask;
-    }
-
-    [RelayCommand]
-    public async Task CopyCurrentSummaryAsync()
-    {
-        if (string.IsNullOrWhiteSpace(Summary.SummaryText) || RequestCopyToClipboard == null) return;
-        await RequestCopyToClipboard(Summary.SummaryText);
-        SaveStatusText = "คัดลอกบทสรุปแล้ว";
-        SaveStateColor = "#4CC38A";
     }
 
     [RelayCommand]

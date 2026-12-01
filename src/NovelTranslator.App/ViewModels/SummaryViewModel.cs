@@ -54,10 +54,10 @@ public partial class SummaryViewModel : ObservableObject
         : "เนื้อหาต้นฉบับที่แปะไว้ (รองรับทุกภาษา)";
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsSplitView))]
-    private bool _isTimelineView;
+    [NotifyPropertyChangedFor(nameof(IsSingleChapterReadingMode))]
+    private bool _isContinuousReadingMode;
 
-    public bool IsSplitView => !IsTimelineView;
+    public bool IsSingleChapterReadingMode => !IsContinuousReadingMode;
 
     [ObservableProperty]
     private bool _hideUnsummarizedInTimeline;
@@ -104,8 +104,17 @@ public partial class SummaryViewModel : ObservableObject
     public Action<SummaryStyle>? OnStyleChanged { get; set; }
     public Action<string>? OnSummaryTextEdited { get; set; }
     public Action? OnTimelineFilterChanged { get; set; }
+    public Action? OnReadingModeChanged { get; set; }
 
     internal bool SuppressNotifications { get; set; }
+
+    partial void OnIsContinuousReadingModeChanged(bool value)
+    {
+        if (!SuppressNotifications)
+        {
+            OnReadingModeChanged?.Invoke();
+        }
+    }
 
     partial void OnSelectedSummaryStyleChanged(SummaryStyle value)
     {
